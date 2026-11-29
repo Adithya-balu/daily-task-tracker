@@ -10,6 +10,9 @@ import { NotesEditor } from './NotesEditor'
 import { PlanEditor } from './PlanEditor'
 import { ReferencesPanel } from './ReferencesPanel'
 import { AgentBadge, PriorityChip, WorkflowBadge } from './ui'
+import { isTitleLocked } from '../lib/linkedTasks'
+import { SOURCE_KIND_LABEL } from '../lib/sourceTypes'
+import { LinkChip } from './sources/LinkChip'
 import { WorkflowPanel } from './WorkflowPanel'
 
 type Tab = 'plan' | 'notes' | 'references' | 'claude' | 'workflow' | 'activity'
@@ -99,6 +102,8 @@ export function TaskWorkspace(props: Props) {
           <div className="flex items-start justify-between gap-4">
             <input
               value={task.title}
+              readOnly={isTitleLocked(task)}
+              title={isTitleLocked(task) ? `The title comes from ${SOURCE_KIND_LABEL[task.link!.kind]}; change it there` : undefined}
               onChange={(e) => props.onTitleChange(task.id, e.target.value)}
               onBlur={(e) => {
                 const next = e.target.value.trim() || 'Untitled'
@@ -123,6 +128,7 @@ export function TaskWorkspace(props: Props) {
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <PriorityChip priority={task.priority} />
             <span className="rounded-full bg-white/10 px-2 py-0.5">{STATUS_LABEL[task.status]}</span>
+            {task.link && <LinkChip link={task.link} remote={task.remote} localStatus={task.status} />}
             <select
               value={task.projectId ?? ''}
               onChange={(e) => props.onProjectChange(task.id, e.target.value || null)}
@@ -192,6 +198,7 @@ export function TaskWorkspace(props: Props) {
         <div className="flex-1 overflow-y-auto p-5">
           {tab === 'plan' && (
             <>
+              {task.remote && task.link && <TicketPanel task={task} />}
               {agent?.status === 'awaiting_review' && (
                 <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
                   Claude proposed this plan. Edit it, then approve it on the Claude tab.
@@ -310,6 +317,41 @@ export function TaskWorkspace(props: Props) {
           </div>
         </div>
       </aside>
+    </div>
+  )
+}
+
+/**
+ * The ticket a linked task came from, read-only: its description belongs to the tracker. It's
+ * what Claude is given as the task, framed as written by other people (see sourceSection).
+ */
+function TicketPanel({ task }: { task: Task }) {
+  const [open, setOpen] = useState(true)
+  const tracker = SOURCE_KIND_LABEL[task.link!.kind]
+  const text = task.remote!.description.trim()
+  return (
+    <div className="mb-4 rounded-xl border border-white/10 bg-white/[0.02]">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-semibold uppercase tracking-widest text-slate-400"
+        aria-expanded={open}
+      >
+        Ticket in {tracker}
+        <span className="text-slate-500">{open ? '−' : '+'}</span>
+      </button>
+      {open && (
+        <div className="border-t border-white/10 px-3 py-2">
+          {text ? (
+            <p className="max-h-64 overflow-y-auto whitespace-pre-wrap text-sm text-slate-300">{text}</p>
+          ) : (
+            <p className="text-sm text-slate-500">No description.</p>
+          )}
+          <p className="mt-2 text-xs text-slate-500">
+            Read-only here; edit it in {tracker}. Claude gets it with the task, marked as written by other people.
+          </p>
+        </div>
+      )}
     </div>
   )
 }

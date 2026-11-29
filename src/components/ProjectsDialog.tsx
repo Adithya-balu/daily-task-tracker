@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react'
+import type { SourceSummary } from '../lib/sourceTypes'
 import type { ClaudeConfig, Project } from '../lib/types'
 import { resolveProjectConfig } from '../lib/claude'
 import { ClaudeSettingsFields, WorkingDirInput } from './ClaudeSettingsFields'
 import { ReferencesPanel } from './ReferencesPanel'
+import { ProjectBindings } from './sources/ProjectBindings'
 import { FieldLabel, inputClass } from './ui'
 
 type Props = {
   projects: Project[]
   taskCounts: Record<string, number>
+  /** Connected trackers, for binding their projects to this one. */
+  sources: SourceSummary[]
   onAdd: (name: string) => Project
   onUpdate: (id: string, patch: Partial<Project>) => void
   onDelete: (id: string) => void
@@ -15,7 +19,7 @@ type Props = {
 }
 
 /** Projects hold the working folder, Claude defaults and shared references for their tasks. */
-export function ProjectsDialog({ projects, taskCounts, onAdd, onUpdate, onDelete, onClose }: Props) {
+export function ProjectsDialog({ projects, taskCounts, sources, onAdd, onUpdate, onDelete, onClose }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(projects[0]?.id ?? null)
   const selected = projects.find((p) => p.id === selectedId) ?? null
 
@@ -117,6 +121,8 @@ export function ProjectsDialog({ projects, taskCounts, onAdd, onUpdate, onDelete
                     Run by workflow CI stages in the working folder. Pass = exit code 0.
                   </span>
                 </label>
+                <ProjectBindings project={selected} sources={sources} onChange={(patch) => onUpdate(selected.id, patch)} />
+
                 <div>
                   <div className="mb-2 text-sm font-medium text-slate-300">Claude defaults</div>
                   <ClaudeSettingsFields

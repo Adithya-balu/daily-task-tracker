@@ -5,6 +5,7 @@ const KIND_STYLE: Record<SessionLogKind, { label: string; dot: string; text: str
   note: { label: 'You', dot: 'bg-slate-400', text: 'text-slate-200' },
   claude: { label: 'Claude', dot: 'bg-violet-400', text: 'text-slate-200' },
   terminal: { label: 'Terminal', dot: 'bg-sky-400', text: 'text-slate-300' },
+  source: { label: 'Tracker', dot: 'bg-emerald-400', text: 'text-slate-300' },
 }
 
 /** Your pause notes, Claude runs and terminal sessions, newest first. */

@@ -6,7 +6,8 @@ tasks assigned to you and reports progress back. Team Task Tracker (TTT) is the 
 Issues is the reference second source: the interface below was checked against it, so trackers such
 as Jira, Linear or Zoho Sprints should fit without changes to the core.
 
-**Status: proposed, not implemented.** The TTT side of the contract is
+**Status: phases 1–3 implemented (connect, pull, prompts) on `feature/task-sources`; phases 4–5
+(write-back, measuring) proposed.** §14 lists where the build differs from this design. The TTT side of the contract is
 `Team-Task-Tracker/docs/integration-api-v1.md`.
 
 Proposed decisions:
@@ -301,3 +302,44 @@ Phases 1 and 2 need TTT API v1 phases 1–3; phase 4 needs TTT API v1 phase 4.
    each source.
 4. **More than one source of the same kind** (two TTT servers) already works, because everything is
    keyed by `sourceId`. Nothing more is needed.
+
+## 14. As built (phases 1–3)
+- **The inbox lives on the server, not in `tasks.json`.** `data/sourceItems.json` mirrors what's
+  assigned to you in each source. Items without a task are the inbox (`GET /api/sources`).
+  **Add to Today** creates the linked task in the browser (`useTasks.addLinkedTask`), then
+  `POST /api/sources/:id/items/:externalId/accept` records its id; if that call fails, the task is
+  deleted again so it can't be added twice. So there's no `importTask` effect, and the board, history
+  and planner needed no "inbox task" filtering. The three effects are `remote`, `remoteDone` and
+  `detach`, applied by `applySourceEffect` (`src/lib/linkedTasks.ts`).
+- **Server pieces:** `server/sources/` holds `types.ts` (adapter interface, errors, `SecretStore`),
+  `ttt.ts` (the adapter), `keychain.ts` and `sync.ts` (`SourceManager`: sources, inbox, polling).
+  The routes are in `server/plugin.ts` under `/api/sources`, behind the existing guard.
+- **The adapter interface** gained `listProjects()` (for bindings). The writes (`comment`,
+  `transition`, `link`) are implemented and tested against TTT, but nothing calls them until the
+  outbox (phase 4).
+- **Change detection:** the TTT adapter keeps the last `ETag` and returns its cached list on `304`.
+  The manager compares `updatedAt`. A sync that fails part-way (for example a `get()` for a vanished
+  task) changes nothing and sends no effects.
+- **Polling:** each source polls every `pollSeconds` (default 60, clamped to 30–3600). Failures back
+  off up to 15 minutes, and a rate limit waits for `Retry-After`. A refused token stops polling until
+  the token is replaced, tested or synced by hand. The inbox and Connections show the problem.
+- **Keychain:** tokens are stored with `security add-generic-password` fed through `security -i` on
+  stdin, so a token never appears in a process's arguments. Characters are restricted to
+  `A–Z a–z 0–9 . _ : -`. On non-macOS, tokens are kept in memory only and must be re-entered after a
+  restart.
+- **Links carry the source `kind`,** so prompts and labels can name the tracker without a lookup.
+- **Status display:** the board chip shows the tracker's status only when it adds something to the
+  local one (for example "In Review" while the task is In progress locally).
+- **Prompts:** `Ticket.source` (system, key, url, status, description), built by
+  `ticketSourceFor`. `sourceSection` renders it for manual runs (`buildPrompt`) and workflow stages
+  (`buildStagePrompt`):
+  - it fences the description in `<ticket>…</ticket>`;
+  - it neutralises any `</ticket` inside the text;
+  - it cuts the text at 20,000 characters;
+  - it frames the text as written by other people.
+
+  The server re-validates the source sent with a workflow start.
+- **Remote comments** in prompts (`Ticket.remoteComments`) are not built yet; they come with
+  `sync_feedback` in phase 4.
+- **Also fixed:** on a brand-new `data/` folder, StrictMode's double effect ran the first-run load
+  twice and the second save was refused as a conflict. `main.tsx` now shares one load per page.

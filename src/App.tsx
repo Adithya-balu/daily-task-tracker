@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CONFLICT_MESSAGE, useTasks } from './hooks/useTasks'
 import { usePomodoro } from './hooks/usePomodoro'
 import { useAgent } from './hooks/useAgent'
+import { useSources } from './hooks/useSources'
+import { projectFor } from './lib/linkedTasks'
+import type { InboxItem } from './lib/sourceTypes'
+import { sourcesApi } from './lib/sourcesApi'
+import { AssignedInbox } from './components/sources/AssignedInbox'
+import { ConnectionsDialog } from './components/sources/ConnectionsDialog'
 import type { TaskStatus } from './lib/types'
 import { AddTaskBar } from './components/AddTaskBar'
 import { Board } from './components/Board'
@@ -33,6 +39,7 @@ export default function App({ initial }: { initial: InitialState }) {
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [projectsOpen, setProjectsOpen] = useState(false)
+  const [connectionsOpen, setConnectionsOpen] = useState(false)
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>('all')
   // Day shown on the planner; defaults to today and can be paged to other days.
   const [planDay, setPlanDay] = useState(store.today)
@@ -49,6 +56,40 @@ export default function App({ initial }: { initial: InitialState }) {
   tasksRef.current = store.tasks
   const titleOf = useCallback((id: string) => tasksRef.current.find((t) => t.id === id)?.title, [])
   const agent = useAgent(initial.agents, initial.workflowRuns ?? {}, store.applyEffect, titleOf)
+  const sources = useSources(agent.sourcesRevision)
+
+  // "Add to Today" from the inbox: the task is created here, then the server records the link so the
+  // item leaves the inbox. If that fails the task is removed again, so it can't be added twice.
+  const { addLinkedTask, deleteTask, projects } = store
+  const reloadSources = sources.reload
+  const handleAddFromInbox = useCallback(
+    async (item: InboxItem) => {
+      const task = addLinkedTask(item, projectFor(item, projects))
+      try {
+        await sourcesApi.accept(item.sourceId, item.task.externalId, task.id)
+      } catch (err) {
+        deleteTask(task.id)
+        throw err
+      } finally {
+        reloadSources()
+      }
+    },
+    [addLinkedTask, deleteTask, projects, reloadSources],
+  )
+  const handleDismissFromInbox = useCallback(
+    async (item: InboxItem) => {
+      await sourcesApi.dismiss(item.sourceId, item.task.externalId)
+      reloadSources()
+    },
+    [reloadSources],
+  )
+  const handleSyncSource = useCallback(
+    async (id: string) => {
+      await sourcesApi.sync(id)
+      reloadSources()
+    },
+    [reloadSources],
+  )
 
   const projectNames = useMemo(
     () => Object.fromEntries(store.projects.map((p) => [p.id, p.name])),
@@ -222,7 +263,7 @@ export default function App({ initial }: { initial: InitialState }) {
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable)
       if (typing) return
-      if (pausePromptTaskId || settingsOpen || projectsOpen || detailTaskId) return
+      if (pausePromptTaskId || settingsOpen || projectsOpen || connectionsOpen || detailTaskId) return
 
       if (e.key === 'n') {
         e.preventDefault()
@@ -243,7 +284,7 @@ export default function App({ initial }: { initial: InitialState }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [pomo, handlePauseRequest, pausePromptTaskId, settingsOpen, projectsOpen, detailTaskId])
+  }, [pomo, handlePauseRequest, pausePromptTaskId, settingsOpen, projectsOpen, connectionsOpen, detailTaskId])
 
   const promptTask = pausePromptTaskId
     ? store.tasks.find((t) => t.id === pausePromptTaskId)
@@ -258,6 +299,7 @@ export default function App({ initial }: { initial: InitialState }) {
     onThemeChange: setTheme,
     onOpenProjects: () => setProjectsOpen(true),
     onOpenSettings: () => setSettingsOpen(true),
+    onOpenConnections: () => setConnectionsOpen(true),
   }
 
   const detailTask = detailTaskId ? store.tasks.find((t) => t.id === detailTaskId) : null
@@ -354,6 +396,15 @@ export default function App({ initial }: { initial: InitialState }) {
             agents={agent.agents}
             workflowRuns={agent.workflowRuns}
             onOpen={setDetailTaskId}
+          />
+
+          <AssignedInbox
+            inbox={sources.inbox}
+            sources={sources.sources}
+            onAdd={handleAddFromInbox}
+            onDismiss={handleDismissFromInbox}
+            onSync={handleSyncSource}
+            onOpenConnections={() => setConnectionsOpen(true)}
           />
 
           <div className="mb-4">
@@ -471,11 +522,16 @@ export default function App({ initial }: { initial: InitialState }) {
         <ProjectsDialog
           projects={store.projects}
           taskCounts={projectTaskCounts}
+          sources={sources.sources}
           onAdd={store.addProject}
           onUpdate={store.updateProject}
           onDelete={store.deleteProject}
           onClose={() => setProjectsOpen(false)}
         />
+      )}
+
+      {connectionsOpen && (
+        <ConnectionsDialog sources={sources.sources} onChanged={sources.reload} onClose={() => setConnectionsOpen(false)} />
       )}
 
       {settingsOpen && (

@@ -1,4 +1,5 @@
 import { referencesSection } from '../../src/lib/claude'
+import { sourceSection } from '../../src/lib/linkedTasks'
 import type { AgentDef, AgentModeDef, Feedback, WorkflowRun } from '../../src/lib/workflowTypes'
 import { agentOutcomes } from './config'
 
@@ -45,6 +46,7 @@ export function buildStagePrompt(
 
   return [
     `# Ticket: ${ticket.title}`,
+    ticket.source && sourceSection(ticket.source),
     steps.length > 0 && `## Steps the user listed\n${steps.join('\n')}`,
     ticket.notes.trim() && `## The user's notes\n${ticket.notes.trim()}`,
     referencesSection(ticket.references),

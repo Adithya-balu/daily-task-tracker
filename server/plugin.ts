@@ -7,6 +7,9 @@ import type { Ticket } from '../src/lib/workflowTypes'
 import { AgentHub, HttpError, resolveDir } from './agents'
 import { openSSE, readBody, rejectUnsafe, sendJSON } from './http'
 import { CLIENT_KEYS, Store, isClientKey } from './store'
+import { macKeychain, memorySecrets } from './sources/keychain'
+import { SourceError, SourceManager } from './sources/sync'
+import { SourceAuthError, SourceRateLimited, SourceRequestError } from './sources/types'
 import { openInTerminal, openInVSCode, terminalClosed } from './terminal'
 import type { AiConfigStore } from './workflow/aiStore'
 import { WorkflowError, type WorkflowEngine } from './workflow/engine'
@@ -25,12 +28,21 @@ export function dailyFocusApi(): Plugin {
       const store = new Store(server.config.root)
       const hub = new AgentHub(store)
       const { engine, ai } = createWorkflowEngine(server.config.root, store, hub)
-      server.httpServer?.on('close', () => hub.shutdown())
+      // Tokens live in the macOS Keychain; elsewhere only in memory (re-enter them after a restart).
+      const sources = new SourceManager(store, hub, process.platform === 'darwin' ? macKeychain() : memorySecrets())
+      sources.start()
+      server.httpServer?.on('close', () => {
+        hub.shutdown()
+        sources.stop()
+      })
 
       server.middlewares.use('/api', (req, res) => {
-        handle(store, hub, engine, ai, req, res).catch((err: unknown) => {
+        handle(store, hub, engine, ai, sources, req, res).catch((err: unknown) => {
           if (res.headersSent) return
-          if (err instanceof HttpError || err instanceof WorkflowError) sendJSON(res, err.status, { error: err.message })
+          if (err instanceof HttpError || err instanceof WorkflowError || err instanceof SourceError) {
+            sendJSON(res, err.status, { error: err.message })
+          } else if (err instanceof SourceAuthError || err instanceof SourceRequestError) sendJSON(res, 400, { error: err.message })
+          else if (err instanceof SourceRateLimited) sendJSON(res, 429, { error: err.message })
           else sendJSON(res, 500, { error: err instanceof Error ? err.message : String(err) })
         })
       })
@@ -43,6 +55,7 @@ async function handle(
   hub: AgentHub,
   engine: WorkflowEngine,
   ai: AiConfigStore,
+  sources: SourceManager,
   req: IncomingMessage,
   res: ServerResponse,
 ) {
@@ -108,6 +121,11 @@ async function handle(
   // GET /api/workflows - built-in and edited workflows with their validation errors.
   if (method === 'GET' && parts.length === 1 && parts[0] === 'workflows') {
     return sendJSON(res, 200, engine.listWorkflows())
+  }
+
+  // /api/sources - connected trackers (Team Task Tracker…) and the tasks they assign you.
+  if (parts[0] === 'sources') {
+    return handleSources(sources, method, parts.slice(1), req, res)
   }
 
   // /api/ai - workflows and agents edited in the AI section.
@@ -190,6 +208,96 @@ async function handle(
   sendJSON(res, 404, { error: 'Not found' })
 }
 
+type SourceInput = {
+  kind?: string
+  name?: string
+  baseUrl?: string
+  token?: string
+  enabled?: boolean
+  pollSeconds?: number
+  taskId?: string
+}
+
+async function handleSources(
+  sources: SourceManager,
+  method: string,
+  rest: string[],
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
+  const [id, op, externalId, itemOp] = rest
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
+
+  // GET /api/sources - every source (never its token) and the inbox.
+  if (method === 'GET' && rest.length === 0) {
+    return sendJSON(res, 200, { sources: sources.summaries(), inbox: sources.inbox() })
+  }
+  // POST /api/sources - connect one; the address and token are checked first.
+  if (method === 'POST' && rest.length === 0) {
+    const body = (await readBody<SourceInput>(req)) ?? {}
+    if (body.kind !== 'ttt') throw new HttpError(400, 'Unknown source kind')
+    const created = await sources.add({
+      kind: 'ttt',
+      name: str(body.name) ?? '',
+      baseUrl: str(body.baseUrl) ?? '',
+      token: str(body.token) ?? '',
+      pollSeconds: typeof body.pollSeconds === 'number' ? body.pollSeconds : undefined,
+    })
+    return sendJSON(res, 201, created)
+  }
+  if (!id) throw new HttpError(404, 'Not found')
+
+  if (rest.length === 1 && method === 'PATCH') {
+    const body = (await readBody<SourceInput>(req)) ?? {}
+    return sendJSON(
+      res,
+      200,
+      await sources.update(id, {
+        name: str(body.name),
+        baseUrl: str(body.baseUrl),
+        token: str(body.token),
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        pollSeconds: typeof body.pollSeconds === 'number' ? body.pollSeconds : undefined,
+      }),
+    )
+  }
+  if (rest.length === 1 && method === 'DELETE') {
+    await sources.remove(id)
+    return sendJSON(res, 200, { ok: true })
+  }
+  if (rest.length === 2 && method === 'POST' && op === 'test') return sendJSON(res, 200, await sources.test(id))
+  if (rest.length === 2 && method === 'POST' && op === 'sync') return sendJSON(res, 200, await sources.sync(id))
+  if (rest.length === 2 && method === 'GET' && op === 'projects') {
+    return sendJSON(res, 200, { projects: await sources.listProjects(id) })
+  }
+  // POST /api/sources/:id/items/:externalId/accept|dismiss - inbox decisions.
+  if (rest.length === 4 && method === 'POST' && op === 'items' && externalId) {
+    if (itemOp === 'accept') {
+      const body = await readBody<SourceInput>(req)
+      const taskId = str(body?.taskId)
+      if (!taskId) throw new HttpError(400, 'Missing taskId')
+      sources.accept(id, externalId, taskId)
+      return sendJSON(res, 200, { ok: true })
+    }
+    if (itemOp === 'dismiss') {
+      sources.dismiss(id, externalId)
+      return sendJSON(res, 200, { ok: true })
+    }
+  }
+  throw new HttpError(404, 'Not found')
+}
+
+/** Keeps only a well-formed ticket source from the browser (strings, sensibly sized). */
+function ticketSource(raw: unknown): Ticket['source'] {
+  if (!raw || typeof raw !== 'object') return undefined
+  const s = raw as Record<string, unknown>
+  const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : undefined)
+  const system = text(s.system, 100)
+  const url = text(s.url, 2000)
+  if (!system || !url) return undefined
+  return { system, url, key: text(s.key, 50), status: text(s.status, 100), description: text(s.description, 50_000) ?? '' }
+}
+
 async function handleAi(
   hub: AgentHub,
   ai: AiConfigStore,
@@ -246,6 +354,7 @@ async function handleWorkflow(
       projectRules: t.projectRules ?? '',
       ciCommand: t.ciCommand ?? '',
       addDirs: t.addDirs ?? [],
+      source: ticketSource(t.source),
     }
     return sendJSON(res, 200, await engine.start(taskId, body.workflowId, ticket))
   }

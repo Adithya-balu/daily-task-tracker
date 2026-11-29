@@ -9,13 +9,20 @@ import { applyTheme, loadTheme } from './lib/theme'
 // Apply the saved theme before anything renders so the first paint isn't dark-then-light.
 applyTheme(loadTheme())
 
+/**
+ * One start-up load per page. StrictMode runs effects twice in development; two first-run loads
+ * would both save the initial files and the second would be refused as a conflict.
+ */
+let initialLoad: Promise<InitialState> | null = null
+const loadOnce = () => (initialLoad ??= loadInitialState())
+
 /** Loads state from the local server before showing the app. */
 function Root() {
   const [state, setState] = useState<InitialState | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    loadInitialState().then(setState, (err: unknown) =>
+    loadOnce().then(setState, (err: unknown) =>
       setError(err instanceof Error ? err.message : String(err)),
     )
   }, [])

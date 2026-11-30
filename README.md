@@ -68,7 +68,20 @@ Daily Focus can pull the tasks assigned to you from your team's tracker. Design:
   instructions inside it aren't followed blindly. This applies to manual runs and workflow stages.
 - **Projects:** in a project, tick the tracker projects whose tasks belong to it. Tasks from them get its
   working folder, rules and test command, plus a pre-selected workflow if you set one.
-- Posting updates back to the tracker (comments, status, PR links) is the next step.
+- **Updates back to the tracker** go through a queue that survives restarts and retries until each
+  one gets there. They need a read & write token.
+  - **Status:** starting focus on a linked task moves its card to In progress; Mark complete (or
+    dragging to Done) moves it to Done.
+  - **Workflows:** a workflow moves the card to In progress when it starts and to In review when it
+    reaches merge approval.
+  - **Claude's comments:** the approved plan and a ready-for-review summary (what each stage did, the
+    branch, passes and cost) wait on Today for you to read, edit and Post, unless you switch on
+    auto-posting in Connections.
+  - **Your own updates:** in the drawer's ticket panel, **Post an update** and **Attach a link** (for
+    example the PR you opened) send exactly what you enter.
+  - **Never sent:** your notes, plan, resume note and session log.
+- The latest comments people left on the card go to Claude with the description when a workflow starts,
+  under the same "written by other people" rule.
 
 ## Agent workflows
 

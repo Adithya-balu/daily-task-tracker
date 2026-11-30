@@ -27,7 +27,7 @@ type CardV1 = {
   project: { id: string; key: string; name: string }
   updatedAt: string
 }
-type CommentV1 = { id: string; body: string; author: { id: string; name: string }; createdAt: string }
+type CommentV1 = { id: string; body: string; author: { id: string; name: string }; via: string | null; createdAt: string }
 type List<T> = { items: T[] }
 
 const TIMEOUT_MS = 15_000
@@ -161,7 +161,7 @@ export function createTttSource(opts: { baseUrl: string; token: string; fetch?: 
     async listComments(externalId) {
       const body = await json<List<CommentV1>>('GET', `${cardPath(externalId)}/comments`)
       return (body?.items ?? []).map(
-        (c): ExternalComment => ({ id: c.id, author: c.author.name, body: c.body, createdAt: c.createdAt }),
+        (c): ExternalComment => ({ id: c.id, author: c.author.name, body: c.body, createdAt: c.createdAt, via: c.via ?? null }),
       )
     },
 

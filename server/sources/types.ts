@@ -29,6 +29,16 @@ export interface TaskSource {
   link?(externalId: string, link: { url: string; title: string; kind: TaskLinkKind }): Promise<void>
 }
 
+/** An error for the local API to answer with `status` (bad input, unknown source…). */
+export class SourceError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
 /** Stop and ask the user: the token is wrong, expired or revoked. */
 export class SourceAuthError extends Error {}
 /** Try again after `retryAfterMs`. */
@@ -57,6 +67,8 @@ export type SourceConfig = {
   status: 'ok' | 'auth_error' | 'error' | 'never'
   lastSyncAt: number | null
   lastError: string | null
+  /** Post Claude's plans and summaries without asking. Missing on older configs = false. */
+  autoPostComments?: boolean
   createdAt: number
 }
 

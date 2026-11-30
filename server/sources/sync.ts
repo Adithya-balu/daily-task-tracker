@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DistributiveOmit, Effect, ServerEvent } from '../../src/lib/agentTypes'
 import {
   remoteSnapshot,
+  type ExternalComment,
   type ExternalTask,
   type InboxItem,
   type SourceKind,
@@ -11,6 +12,7 @@ import type { Store } from '../store'
 import { createTttSource, normaliseBaseUrl } from './ttt'
 import {
   SourceAuthError,
+  SourceError,
   SourceRateLimited,
   SourceRequestError,
   secretAccount,
@@ -45,14 +47,11 @@ export const DEFAULT_POLL_SECONDS = 60
 const MIN_POLL_SECONDS = 30
 const MAX_BACKOFF_MS = 15 * 60_000
 
-export class SourceError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message)
-  }
-}
+export { SourceError }
+
+/** How many recent comments go into a workflow's prompt, and how much of each. */
+const PROMPT_COMMENTS = 10
+const PROMPT_COMMENT_CHARS = 2000
 
 export type SourceHub = {
   emitEffect(effect: DistributiveOmit<Effect, 'id'>): void
@@ -66,6 +65,7 @@ export class SourceManager {
   private failures = new Map<string, number>()
   private running = new Map<string, Promise<SourceSummary>>()
   private stopped = false
+  private outbox: { dropSource(sourceId: string): void } | null = null
 
   constructor(
     private readonly store: Store,
@@ -93,6 +93,45 @@ export class SourceManager {
       }
     }
     return out.sort((a, b) => (a.task.dueDate ?? '9999').localeCompare(b.task.dueDate ?? '9999'))
+  }
+
+  /** The outbox sending this manager's writes; told when a source is removed. */
+  attachOutbox(outbox: { dropSource(sourceId: string): void }): void {
+    this.outbox = outbox
+  }
+
+  // ---- for the outbox ----
+
+  exists(id: string): boolean {
+    return this.configs.some((c) => c.id === id)
+  }
+
+  autoPostComments(id: string): boolean {
+    return this.configs.find((c) => c.id === id)?.autoPostComments ?? false
+  }
+
+  /** An adapter for writing; throws SourceAuthError when no token is saved. */
+  async openSource(id: string): Promise<TaskSource> {
+    const cfg = this.config(id)
+    return this.open(cfg, await this.token(cfg))
+  }
+
+  /** A write found the token refused: same as a refused sync. */
+  refused(id: string, err: Error): void {
+    const cfg = this.configs.find((c) => c.id === id)
+    if (!cfg || cfg.status === 'auth_error') return
+    this.recordFailure(cfg, err)
+    this.clearTimer(id)
+    this.saveConfigs()
+    this.changed()
+  }
+
+  /** Recent comments by people (apps' own posts left out), oldest first, for a workflow prompt. */
+  async recentComments(id: string, externalId: string): Promise<ExternalComment[]> {
+    const source = await this.openSource(id)
+    if (!source.listComments) return []
+    const comments = (await source.listComments(externalId)).filter((c) => !c.via)
+    return comments.slice(-PROMPT_COMMENTS).map((c) => ({ ...c, body: c.body.slice(0, PROMPT_COMMENT_CHARS) }))
   }
 
   // ---- lifecycle ----
@@ -127,6 +166,7 @@ export class SourceManager {
       status: 'never',
       lastSyncAt: null,
       lastError: null,
+      autoPostComments: false,
       createdAt: this.now(),
     }
     cfg.account = await this.checkConnection(cfg, token)
@@ -141,7 +181,14 @@ export class SourceManager {
   /** Changes settings; a new address or token is checked before anything is saved. */
   async update(
     id: string,
-    patch: { name?: string; baseUrl?: string; token?: string; enabled?: boolean; pollSeconds?: number },
+    patch: {
+      name?: string
+      baseUrl?: string
+      token?: string
+      enabled?: boolean
+      pollSeconds?: number
+      autoPostComments?: boolean
+    },
   ): Promise<SourceSummary> {
     const cfg = this.config(id)
     const next: SourceConfig = { ...cfg }
@@ -149,6 +196,7 @@ export class SourceManager {
     if (patch.baseUrl !== undefined) next.baseUrl = this.checkedUrl(patch.baseUrl)
     if (patch.enabled !== undefined) next.enabled = patch.enabled
     if (patch.pollSeconds !== undefined) next.pollSeconds = clampPoll(patch.pollSeconds)
+    if (patch.autoPostComments !== undefined) next.autoPostComments = patch.autoPostComments
 
     const token = patch.token?.trim()
     if (token || next.baseUrl !== cfg.baseUrl) {
@@ -173,6 +221,7 @@ export class SourceManager {
       if (item.taskId) this.hub.emitEffect({ target: 'tasks', kind: 'detach', taskId: item.taskId })
     }
     delete this.items[id]
+    this.outbox?.dropSource(id)
     this.configs = this.configs.filter((c) => c.id !== id)
     this.saveConfigs()
     this.saveItems()
@@ -371,7 +420,7 @@ export class SourceManager {
 
 function summary(cfg: SourceConfig): SourceSummary {
   const { id, kind, name, baseUrl, enabled, pollSeconds, account, status, lastSyncAt, lastError } = cfg
-  return { id, kind, name, baseUrl, enabled, pollSeconds, account, status, lastSyncAt, lastError }
+  return { id, kind, name, baseUrl, enabled, pollSeconds, account, status, lastSyncAt, lastError, autoPostComments: cfg.autoPostComments ?? false }
 }
 
 function clampPoll(seconds: number | undefined) {

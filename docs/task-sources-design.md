@@ -6,8 +6,8 @@ tasks assigned to you and reports progress back. Team Task Tracker (TTT) is the 
 Issues is the reference second source: the interface below was checked against it, so trackers such
 as Jira, Linear or Zoho Sprints should fit without changes to the core.
 
-**Status: phases 1–3 implemented (connect, pull, prompts) on `feature/task-sources`; phases 4–5
-(write-back, measuring) proposed.** §14 lists where the build differs from this design. The TTT side of the contract is
+**Status: phases 1–4 implemented (connect, pull, prompts, write-back) on `feature/task-sources`;
+phase 5 (measuring) proposed.** §14 and §15 list where the build differs from this design. The TTT side of the contract is
 `Team-Task-Tracker/docs/integration-api-v1.md`.
 
 Proposed decisions:
@@ -339,7 +339,56 @@ Phases 1 and 2 need TTT API v1 phases 1–3; phase 4 needs TTT API v1 phase 4.
   - it frames the text as written by other people.
 
   The server re-validates the source sent with a workflow start.
-- **Remote comments** in prompts (`Ticket.remoteComments`) are not built yet; they come with
-  `sync_feedback` in phase 4.
+- **Remote comments** in prompts: built in phase 4 (see §15).
 - **Also fixed:** on a brand-new `data/` folder, StrictMode's double effect ran the first-run load
   twice and the second save was refused as a conflict. `main.tsx` now shares one load per page.
+
+## 15. As built (phase 4: write-back)
+- **Outbox** (`server/sources/outbox.ts`, `data/outbox.json`):
+  - It holds `{ events, doneIds }`. An event's id is also the comment's `clientRef`.
+  - Ids of delivered and discarded writes are remembered (the last 2,000), so a write derived again
+    after a restart is never sent or asked about twice.
+  - It drains every 30 seconds and whenever something is queued.
+  - Writes about the same card go out in order; a failed write or one awaiting approval doesn't
+    block later ones.
+  - **Failures:**
+    - transient errors back off from 30 seconds, doubling up to an hour, and give up after 10 tries;
+    - a refused request (`SourceRequestError`, for example a read-only token) fails at once with the
+      tracker's message;
+    - a refused token marks the source `auth_error` and pauses for 5 minutes without using up tries.
+  - **After delivery:** a `source` entry goes into the task's activity log. Status changes and links
+    also trigger an immediate re-sync, so chips and the inbox catch up at once.
+- **Workflow progress** (`server/sources/workflowWrites.ts`) is derived from the run's saved state
+  each time the engine emits (a hook added to `createWorkflowEngine`), with ids built from the run:
+  | Id | When | Write |
+  | --- | --- | --- |
+  | `run:started` | the run starts | status `in_progress` |
+  | `run:plan` | the plan is approved | comment: the plan (awaits approval) |
+  | `run:ready:<gate record>` | the run waits at a gate showing the diff (for example merge approval) | comment: one line per stage (outcome, clipped summary), branch name, passes, cost (awaits approval) |
+  | `run:review:<gate record>` | the same moment | status `in_review` |
+  | `run:ready:completed` / `run:review:completed` | the run completes without such a gate | the same summary and status |
+
+  The `Ticket.source` sent with a workflow start now carries `sourceId` and `externalId` (only while
+  the link is active), which is how the server knows where to report.
+- **No branch link.** Daily Focus never pushes, so a branch has no URL. The summary names the branch,
+  and the drawer's **Attach a link** sends a PR or branch URL once you've pushed it yourself.
+- **What you do:**
+  - Focus, **Mark complete**, and dragging a linked card to In progress or Done send that status.
+    Remote-driven changes (effects) never echo back.
+  - The ticket panel in the drawer has **Post an update** (exactly the text you write) and
+    **Attach a link** (http(s) only). These skip approval and go straight to the outbox.
+- **Approval:** comments Claude wrote wait in a strip on Today, where you can read, edit, post or
+  discard them. Connections has a per-source toggle, "Post Claude's plans and summaries without
+  asking" (`autoPostComments`, off by default). Failed writes show there too, with **Retry** and
+  **Discard**, and pending ones are counted.
+- **Ticket comments in prompts:** when a workflow starts, the server fetches the card's 10 latest
+  comments, leaving out any an app posted (`via` set), each clipped to 2,000 characters. They're
+  stored on `ticket.source.comments` and rendered after the description, each in its own
+  `<comment>` fence under the same "written by other people" rule. Manual Claude runs don't fetch
+  them yet. If the tracker is unreachable, the workflow starts without them.
+- **Not built:** comments written while a workflow runs aren't pulled into later stages yet
+  (`sync_feedback`).
+- **Tested:** unit tests for the outbox (order, backoff, give-up, retry, auth pause, no duplicates
+  across restarts, approval, unsupported statuses) and the milestones. A browser run against a
+  real TTT covered focus, update, link, complete, a real engine run up to a merge gate, prompt
+  comments, and approval.

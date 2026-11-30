@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { BASELINE_DISALLOWED_TOOLS, type WorkflowRunMap } from '../../src/lib/workflowTypes'
+import { BASELINE_DISALLOWED_TOOLS, type WorkflowRun, type WorkflowRunMap } from '../../src/lib/workflowTypes'
 import { resolveDir, type AgentHub, type HeadlessRequest } from '../agents'
 import type { Store } from '../store'
 import { AiConfigStore } from './aiStore'
@@ -40,6 +40,8 @@ export function createWorkflowEngine(
   root: string,
   store: Store,
   hub: AgentHub,
+  /** Called with a task's runs after every saved step (task sources report progress from it). */
+  onRuns?: (taskId: string, runs: WorkflowRun[]) => void,
 ): { engine: WorkflowEngine; ai: AiConfigStore } {
   const ai = new AiConfigStore({ builtin: path.join(root, 'workflows'), user: store.aiDir })
   const ports: EnginePorts = {
@@ -79,7 +81,10 @@ export function createWorkflowEngine(
     writeDiff: (taskId, recordId, patch) => fs.writeFileSync(store.workflowDiffPath(taskId, recordId), patch),
     loadRuns: () => store.read<WorkflowRunMap>('workflowRuns', {}),
     saveRuns: (runs) => store.write('workflowRuns', runs),
-    emit: (taskId, runs) => hub.broadcast({ type: 'workflow', taskId, runs }),
+    emit: (taskId, runs) => {
+      hub.broadcast({ type: 'workflow', taskId, runs })
+      onRuns?.(taskId, runs)
+    },
     emitEffect: (effect) => hub.emitEffect(effect),
     now: () => Date.now(),
     newId: () => randomUUID(),

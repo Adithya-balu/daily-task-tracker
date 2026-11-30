@@ -34,6 +34,8 @@ export type ExternalComment = {
   author: string
   body: string
   createdAt: string
+  /** Set when an app (e.g. Daily Focus) posted it with an access token, rather than a person. */
+  via?: string | null
 }
 
 export type TaskLinkKind = 'pull_request' | 'branch' | 'commit' | 'other'
@@ -65,6 +67,8 @@ export type SourceSummary = {
   status: 'ok' | 'auth_error' | 'error' | 'never'
   lastSyncAt: number | null
   lastError: string | null
+  /** Post Claude's plans and summaries without asking first. Off by default. */
+  autoPostComments: boolean
 }
 
 /** A task assigned to you in a source, waiting in the inbox or already on your board. */
@@ -113,4 +117,36 @@ export const CATEGORY_LABEL: Record<StatusCategory, string> = {
   in_review: 'In review',
   blocked: 'Blocked',
   done: 'Done',
+}
+
+// ---- Writing back (the outbox) ----
+
+/** What Daily Focus sends to a source: a comment, a status change, or a link. */
+export type OutboundWrite =
+  | { kind: 'comment'; body: string }
+  | { kind: 'transition'; to: StatusCategory }
+  | { kind: 'link'; url: string; title: string; linkKind: TaskLinkKind }
+
+/**
+ * A write waiting to go out (data/outbox.json). Its id is also the comment's clientRef, so a retry
+ * after a lost response never posts twice. Delivered writes leave the outbox.
+ */
+export type OutboundEvent = OutboundWrite & {
+  id: string
+  sourceId: string
+  externalId: string
+  key?: string
+  /** The local task it's about, for its activity log. */
+  taskId: string | null
+  /** Shown to you: "The approved plan", "Ready for review", "Your update"… */
+  reason: string
+  /**
+   * pending: will be sent (retrying with backoff). awaiting_approval: a comment Claude wrote, waiting
+   * for you to post or discard it. failed: gave up; retry or discard.
+   */
+  state: 'pending' | 'awaiting_approval' | 'failed'
+  attempts: number
+  nextAttemptAt: number
+  lastError: string | null
+  createdAt: number
 }

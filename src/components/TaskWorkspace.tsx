@@ -11,7 +11,8 @@ import { PlanEditor } from './PlanEditor'
 import { ReferencesPanel } from './ReferencesPanel'
 import { AgentBadge, PriorityChip, WorkflowBadge } from './ui'
 import { isTitleLocked } from '../lib/linkedTasks'
-import { SOURCE_KIND_LABEL } from '../lib/sourceTypes'
+import { SOURCE_KIND_LABEL, type TaskLinkKind } from '../lib/sourceTypes'
+import { sourcesApi } from '../lib/sourcesApi'
 import { LinkChip } from './sources/LinkChip'
 import { WorkflowPanel } from './WorkflowPanel'
 
@@ -350,8 +351,111 @@ function TicketPanel({ task }: { task: Task }) {
           <p className="mt-2 text-xs text-slate-500">
             Read-only here; edit it in {tracker}. Claude gets it with the task, marked as written by other people.
           </p>
+          {task.link!.state === 'active' && <TicketActions task={task} tracker={tracker} />}
         </div>
       )}
+    </div>
+  )
+}
+
+/** Post an update or attach a link (e.g. the PR you opened) to the ticket. Sent through the outbox. */
+function TicketActions({ task, tracker }: { task: Task; tracker: string }) {
+  const [mode, setMode] = useState<'none' | 'update' | 'link'>('none')
+  const [text, setText] = useState('')
+  const [url, setUrl] = useState('')
+  const [title, setTitle] = useState('')
+  const [kind, setKind] = useState<TaskLinkKind>('pull_request')
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const key = task.link!.key ?? 'the ticket'
+
+  const send = async (write: Parameters<typeof sourcesApi.send>[2], done: string) => {
+    setBusy(true)
+    setNote(null)
+    try {
+      await sourcesApi.send(task.id, task.link!, write)
+      setMode('none')
+      setText('')
+      setUrl('')
+      setTitle('')
+      setNote({ ok: true, text: done })
+    } catch (err) {
+      setNote({ ok: false, text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  const small = 'rounded-lg border border-white/10 px-2 py-1 text-xs text-slate-300 transition hover:bg-white/10 disabled:opacity-50'
+  const field = 'rounded-lg border border-white/10 bg-white/5 px-2 py-1.5 text-sm text-slate-100 outline-none focus:border-indigo-400/50'
+
+  return (
+    <div className="mt-3 border-t border-white/10 pt-3">
+      {mode === 'none' && (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={small} onClick={() => setMode('update')}>
+            Post an update to {key}
+          </button>
+          <button type="button" className={small} onClick={() => setMode('link')}>
+            Attach a link
+          </button>
+        </div>
+      )}
+      {mode === 'update' && (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void send({ kind: 'comment', body: text }, `Posting your update to ${key}.`)
+          }}
+        >
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={3}
+            autoFocus
+            placeholder={`Comment on ${key} in ${tracker}. Only what you write here is sent.`}
+            aria-label={`Update for ${key}`}
+            className={field}
+          />
+          <div className="flex justify-end gap-2">
+            <button type="button" className={small} onClick={() => setMode('none')}>
+              Cancel
+            </button>
+            <button type="submit" className={small} disabled={busy || !text.trim()}>
+              Post
+            </button>
+          </div>
+        </form>
+      )}
+      {mode === 'link' && (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void send({ kind: 'link', url, title: title || url, linkKind: kind }, `Attaching the link to ${key}.`)
+          }}
+        >
+          <div className="flex flex-wrap gap-2">
+            <select value={kind} onChange={(e) => setKind(e.target.value as TaskLinkKind)} className={field} aria-label="Kind of link">
+              <option value="pull_request">Pull request</option>
+              <option value="branch">Branch</option>
+              <option value="commit">Commit</option>
+              <option value="other">Other</option>
+            </select>
+            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/…/pull/42" aria-label="Link URL" className={`${field} min-w-0 flex-1`} autoFocus />
+          </div>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional)" aria-label="Link title" className={field} />
+          <div className="flex justify-end gap-2">
+            <button type="button" className={small} onClick={() => setMode('none')}>
+              Cancel
+            </button>
+            <button type="submit" className={small} disabled={busy || !/^https?:\/\//i.test(url.trim())}>
+              Attach
+            </button>
+          </div>
+        </form>
+      )}
+      {note && <p className={`mt-2 text-xs ${note.ok ? 'text-emerald-300' : 'text-rose-300'}`}>{note.text}</p>}
     </div>
   )
 }

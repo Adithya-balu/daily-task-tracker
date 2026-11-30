@@ -193,6 +193,23 @@ function SourceRow({ source, onChanged }: { source: SourceSummary; onChanged: ()
       </div>
       {error && <p className="mt-2 text-sm text-rose-300">{error}</p>}
 
+      <label className="mt-3 flex items-start gap-2 text-sm text-slate-300">
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={source.autoPostComments}
+          disabled={busy !== null}
+          onChange={(e) => act('auto', () => sourcesApi.update(source.id, { autoPostComments: e.target.checked }))}
+        />
+        <span>
+          Post Claude's plans and summaries without asking
+          <span className="block text-xs text-slate-500">
+            Off: they wait on Today for you to read, edit and post. Status changes and your own updates always go
+            straight out. Needs a read &amp; write token.
+          </span>
+        </span>
+      </label>
+
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {newToken === null ? (
           <Btn onClick={() => setNewToken('')}>Replace token</Btn>

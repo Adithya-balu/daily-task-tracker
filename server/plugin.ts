@@ -8,8 +8,11 @@ import { AgentHub, HttpError, resolveDir } from './agents'
 import { openSSE, readBody, rejectUnsafe, sendJSON } from './http'
 import { CLIENT_KEYS, Store, isClientKey } from './store'
 import { macKeychain, memorySecrets } from './sources/keychain'
-import { SourceError, SourceManager } from './sources/sync'
-import { SourceAuthError, SourceRateLimited, SourceRequestError } from './sources/types'
+import { Outbox } from './sources/outbox'
+import { SourceManager } from './sources/sync'
+import { reportWorkflowProgress } from './sources/workflowWrites'
+import { SourceAuthError, SourceError, SourceRateLimited, SourceRequestError } from './sources/types'
+import { CATEGORY_LABEL, type OutboundWrite, type StatusCategory } from '../src/lib/sourceTypes'
 import { openInTerminal, openInVSCode, terminalClosed } from './terminal'
 import type { AiConfigStore } from './workflow/aiStore'
 import { WorkflowError, type WorkflowEngine } from './workflow/engine'
@@ -27,17 +30,30 @@ export function dailyFocusApi(): Plugin {
     configureServer(server) {
       const store = new Store(server.config.root)
       const hub = new AgentHub(store)
-      const { engine, ai } = createWorkflowEngine(server.config.root, store, hub)
       // Tokens live in the macOS Keychain; elsewhere only in memory (re-enter them after a restart).
       const sources = new SourceManager(store, hub, process.platform === 'darwin' ? macKeychain() : memorySecrets())
+      const outbox = new Outbox(store, {
+        open: (id) => sources.openSource(id),
+        exists: (id) => sources.exists(id),
+        autoPostComments: (id) => sources.autoPostComments(id),
+        refused: (id, err) => sources.refused(id, err),
+        changed: (id) => void sources.sync(id).catch(() => {}),
+      }, hub)
+      sources.attachOutbox(outbox)
+      // Workflows on linked tasks report their progress back to the tracker through the outbox.
+      const { engine, ai } = createWorkflowEngine(server.config.root, store, hub, (_taskId, runs) =>
+        reportWorkflowProgress(runs, (input, opts) => outbox.enqueue(input, opts)),
+      )
       sources.start()
+      outbox.start()
       server.httpServer?.on('close', () => {
         hub.shutdown()
         sources.stop()
+        outbox.stop()
       })
 
       server.middlewares.use('/api', (req, res) => {
-        handle(store, hub, engine, ai, sources, req, res).catch((err: unknown) => {
+        handle(store, hub, engine, ai, sources, outbox, req, res).catch((err: unknown) => {
           if (res.headersSent) return
           if (err instanceof HttpError || err instanceof WorkflowError || err instanceof SourceError) {
             sendJSON(res, err.status, { error: err.message })
@@ -56,6 +72,7 @@ async function handle(
   engine: WorkflowEngine,
   ai: AiConfigStore,
   sources: SourceManager,
+  outbox: Outbox,
   req: IncomingMessage,
   res: ServerResponse,
 ) {
@@ -125,7 +142,11 @@ async function handle(
 
   // /api/sources - connected trackers (Team Task Tracker…) and the tasks they assign you.
   if (parts[0] === 'sources') {
-    return handleSources(sources, method, parts.slice(1), req, res)
+    return handleSources(sources, outbox, method, parts.slice(1), req, res)
+  }
+  // /api/outbox - writes to trackers: queue one, approve, retry or discard.
+  if (parts[0] === 'outbox') {
+    return handleOutbox(sources, outbox, method, parts.slice(1), req, res)
   }
 
   // /api/ai - workflows and agents edited in the AI section.
@@ -173,7 +194,7 @@ async function handle(
     }
     // /api/tasks/:id/workflow/... - start, gate decisions, resume, cancel, diffs.
     if (action === 'workflow' && parts.length >= 4) {
-      return handleWorkflow(store, engine, taskId, method, parts.slice(3), req, res)
+      return handleWorkflow(store, engine, sources, taskId, method, parts.slice(3), req, res)
     }
     if (method === 'POST' && action === 'ack') {
       hub.acknowledge(taskId)
@@ -215,11 +236,13 @@ type SourceInput = {
   token?: string
   enabled?: boolean
   pollSeconds?: number
+  autoPostComments?: boolean
   taskId?: string
 }
 
 async function handleSources(
   sources: SourceManager,
+  outbox: Outbox,
   method: string,
   rest: string[],
   req: IncomingMessage,
@@ -230,7 +253,7 @@ async function handleSources(
 
   // GET /api/sources - every source (never its token) and the inbox.
   if (method === 'GET' && rest.length === 0) {
-    return sendJSON(res, 200, { sources: sources.summaries(), inbox: sources.inbox() })
+    return sendJSON(res, 200, { sources: sources.summaries(), inbox: sources.inbox(), outbox: outbox.list() })
   }
   // POST /api/sources - connect one; the address and token are checked first.
   if (method === 'POST' && rest.length === 0) {
@@ -258,6 +281,7 @@ async function handleSources(
         token: str(body.token),
         enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
         pollSeconds: typeof body.pollSeconds === 'number' ? body.pollSeconds : undefined,
+        autoPostComments: typeof body.autoPostComments === 'boolean' ? body.autoPostComments : undefined,
       }),
     )
   }
@@ -287,6 +311,93 @@ async function handleSources(
   throw new HttpError(404, 'Not found')
 }
 
+type OutboxInput = {
+  sourceId?: unknown
+  externalId?: unknown
+  key?: unknown
+  taskId?: unknown
+  kind?: unknown
+  body?: unknown
+  to?: unknown
+  url?: unknown
+  title?: unknown
+  linkKind?: unknown
+}
+
+const LINK_KINDS = ['pull_request', 'branch', 'commit', 'other'] as const
+
+/** A write the browser asks for: one you made (a status change, your update, a link). */
+function outboundFromBrowser(b: OutboxInput): { write: OutboundWrite; reason: string } {
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+  if (b.kind === 'comment') {
+    const body = str(b.body)
+    if (!body) throw new HttpError(400, 'Write something to post')
+    return { write: { kind: 'comment', body: body.slice(0, 20_000) }, reason: 'Your update' }
+  }
+  if (b.kind === 'transition') {
+    if (typeof b.to !== 'string' || !(b.to in CATEGORY_LABEL)) throw new HttpError(400, 'Unknown status')
+    return { write: { kind: 'transition', to: b.to as StatusCategory }, reason: `Status ${CATEGORY_LABEL[b.to as StatusCategory]}` }
+  }
+  if (b.kind === 'link') {
+    const url = str(b.url)
+    let ok = false
+    try {
+      const u = new URL(url)
+      ok = (u.protocol === 'https:' || u.protocol === 'http:') && !!u.hostname
+    } catch {
+      ok = false
+    }
+    if (!ok || url.length > 2000) throw new HttpError(400, 'Use an http or https link')
+    const linkKind = LINK_KINDS.find((k) => k === b.linkKind) ?? 'other'
+    return { write: { kind: 'link', url, title: str(b.title).slice(0, 200) || url.slice(0, 200), linkKind }, reason: 'A link' }
+  }
+  throw new HttpError(400, 'Unknown kind of update')
+}
+
+async function handleOutbox(
+  sources: SourceManager,
+  outbox: Outbox,
+  method: string,
+  rest: string[],
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
+  // POST /api/outbox - queue a write you made; it goes out straight away (and is retried).
+  if (method === 'POST' && rest.length === 0) {
+    const b = (await readBody<OutboxInput>(req)) ?? {}
+    const sourceId = typeof b.sourceId === 'string' ? b.sourceId : ''
+    const externalId = typeof b.externalId === 'string' ? b.externalId : ''
+    if (!sources.exists(sourceId) || !externalId) throw new HttpError(400, 'That task is not linked to a connected source')
+    const { write, reason } = outboundFromBrowser(b)
+    const event = outbox.enqueue({
+      ...write,
+      sourceId,
+      externalId,
+      key: typeof b.key === 'string' ? b.key.slice(0, 50) : undefined,
+      taskId: typeof b.taskId === 'string' ? b.taskId : null,
+      reason,
+    })
+    return sendJSON(res, 201, event)
+  }
+  const [id, op] = rest
+  if (method === 'POST' && rest.length === 2 && id) {
+    if (op === 'post') {
+      const b = await readBody<{ body?: unknown }>(req)
+      outbox.approve(id, typeof b?.body === 'string' ? b.body : undefined)
+      return sendJSON(res, 200, { ok: true })
+    }
+    if (op === 'retry') {
+      outbox.retry(id)
+      return sendJSON(res, 200, { ok: true })
+    }
+    if (op === 'discard') {
+      outbox.discard(id)
+      return sendJSON(res, 200, { ok: true })
+    }
+  }
+  throw new HttpError(404, 'Not found')
+}
+
 /** Keeps only a well-formed ticket source from the browser (strings, sensibly sized). */
 function ticketSource(raw: unknown): Ticket['source'] {
   if (!raw || typeof raw !== 'object') return undefined
@@ -295,7 +406,15 @@ function ticketSource(raw: unknown): Ticket['source'] {
   const system = text(s.system, 100)
   const url = text(s.url, 2000)
   if (!system || !url) return undefined
-  return { system, url, key: text(s.key, 50), status: text(s.status, 100), description: text(s.description, 50_000) ?? '' }
+  return {
+    system,
+    url,
+    key: text(s.key, 50),
+    status: text(s.status, 100),
+    description: text(s.description, 50_000) ?? '',
+    sourceId: text(s.sourceId, 100),
+    externalId: text(s.externalId, 100),
+  }
 }
 
 async function handleAi(
@@ -333,6 +452,7 @@ async function handleAi(
 async function handleWorkflow(
   store: Store,
   engine: WorkflowEngine,
+  sources: SourceManager,
   taskId: string,
   method: string,
   rest: string[],
@@ -355,6 +475,15 @@ async function handleWorkflow(
       ciCommand: t.ciCommand ?? '',
       addDirs: t.addDirs ?? [],
       source: ticketSource(t.source),
+    }
+    // People's latest comments on the ticket (review notes, answers) go into the prompts too.
+    const src = ticket.source
+    if (src?.sourceId && src.externalId && sources.exists(src.sourceId)) {
+      try {
+        src.comments = (await sources.recentComments(src.sourceId, src.externalId)).map(({ author, body, createdAt }) => ({ author, body, createdAt }))
+      } catch {
+        // Unreachable tracker: start without them rather than not at all.
+      }
     }
     return sendJSON(res, 200, await engine.start(taskId, body.workflowId, ticket))
   }

@@ -101,7 +101,7 @@ describe('TTT adapter', () => {
     expect(await s.listProjects()).toEqual([{ id: 'p1', name: 'Payments' }])
     expect((await s.get('c1'))?.key).toBe('PAY-12')
     expect(await s.get('gone')).toBeNull()
-    expect(await s.listComments!('c1')).toEqual([{ id: 'm1', author: 'Bea', body: 'Looks good', createdAt: 'x' }])
+    expect(await s.listComments!('c1')).toEqual([{ id: 'm1', author: 'Bea', body: 'Looks good', createdAt: 'x', via: null }])
   })
 
   it('writes comments with a clientRef, transitions by category, and links', async () => {

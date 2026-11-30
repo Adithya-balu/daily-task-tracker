@@ -8,6 +8,7 @@ import type { InboxItem } from './lib/sourceTypes'
 import { sourcesApi } from './lib/sourcesApi'
 import { AssignedInbox } from './components/sources/AssignedInbox'
 import { ConnectionsDialog } from './components/sources/ConnectionsDialog'
+import { OutboxStrip } from './components/sources/OutboxStrip'
 import type { TaskStatus } from './lib/types'
 import { AddTaskBar } from './components/AddTaskBar'
 import { Board } from './components/Board'
@@ -184,15 +185,25 @@ export default function App({ initial }: { initial: InitialState }) {
   // whole `store`/`pomo` objects, which are recreated every render) so their
   // identity stays constant across timer ticks - letting the memoized Board
   // skip re-rendering while a Pomodoro counts down.
+  // Starting or finishing a linked task here moves its card in the tracker too. Reads tasks through
+  // tasksRef so the handlers below keep their identity.
+  const reportStatus = useCallback((id: string, status: TaskStatus) => {
+    const task = tasksRef.current.find((t) => t.id === id)
+    if (!task?.link || task.link.state !== 'active' || task.status === status) return
+    if (status !== 'in_progress' && status !== 'done') return
+    void sourcesApi.send(id, task.link, { kind: 'transition', to: status }).catch(() => {})
+  }, [])
+
   const handleFocus = useCallback(
     (id: string) => {
       ensureNotificationPermission()
+      reportStatus(id, 'in_progress')
       store.setStatus(id, 'in_progress')
       pomo.start(id)
       // The focus panel lives on Today; bring it into view when starting from the planner.
       setView('today')
     },
-    [store.setStatus, pomo.start],
+    [store.setStatus, pomo.start, reportStatus],
   )
 
   const handlePauseRequest = useCallback(() => {
@@ -215,13 +226,14 @@ export default function App({ initial }: { initial: InitialState }) {
   const handleComplete = useCallback(
     (id: string) => {
       if (pomo.activeTaskId === id) pomo.stop()
+      reportStatus(id, 'done')
       // Drop at the top of today's Done column (history stays out of this list).
       const firstDoneToday = store.tasks.find(
         (t) => t.status === 'done' && t.dayKey === store.today && t.id !== id,
       )
       store.reorderTask(id, 'done', firstDoneToday?.id ?? null)
     },
-    [pomo.activeTaskId, pomo.stop, store.tasks, store.today, store.reorderTask],
+    [pomo.activeTaskId, pomo.stop, store.tasks, store.today, store.reorderTask, reportStatus],
   )
 
   const handleRestore = useCallback(
@@ -248,9 +260,10 @@ export default function App({ initial }: { initial: InitialState }) {
     (id: string, status: TaskStatus, beforeId: string | null) => {
       // Leaving the active timer task (to To do or Done) stops the clock.
       if (pomo.activeTaskId === id && status !== 'in_progress') pomo.stop()
+      reportStatus(id, status)
       store.reorderTask(id, status, beforeId)
     },
-    [pomo.activeTaskId, pomo.stop, store.reorderTask],
+    [pomo.activeTaskId, pomo.stop, store.reorderTask, reportStatus],
   )
 
   // Keyboard shortcuts: `n` new task, `space` start/pause active timer.
@@ -397,6 +410,8 @@ export default function App({ initial }: { initial: InitialState }) {
             workflowRuns={agent.workflowRuns}
             onOpen={setDetailTaskId}
           />
+
+          <OutboxStrip events={sources.outbox} sources={sources.sources} onChanged={sources.reload} onOpenTask={setDetailTaskId} />
 
           <AssignedInbox
             inbox={sources.inbox}

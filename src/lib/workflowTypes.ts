@@ -144,10 +144,15 @@ export const AI_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/
 export type TicketSource = {
   /** e.g. "Team Task Tracker" */
   system: string
+  /** Which source and task, so workflow progress can be reported back there. */
+  sourceId?: string
+  externalId?: string
   key?: string
   url: string
   status?: string
   description: string
+  /** Recent comments by people (not apps) on the ticket, fetched when the workflow starts. */
+  comments?: { author: string; body: string; createdAt: string }[]
 }
 
 export type Ticket = {

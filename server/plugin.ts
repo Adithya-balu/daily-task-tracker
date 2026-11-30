@@ -7,6 +7,7 @@ import type { Ticket } from '../src/lib/workflowTypes'
 import { AgentHub, HttpError, resolveDir } from './agents'
 import { openSSE, readBody, rejectUnsafe, sendJSON } from './http'
 import { CLIENT_KEYS, Store, isClientKey } from './store'
+import { isOutcome, OutcomeStore } from './outcomes'
 import { macKeychain, memorySecrets } from './sources/keychain'
 import { Outbox } from './sources/outbox'
 import { SourceManager } from './sources/sync'
@@ -40,6 +41,7 @@ export function dailyFocusApi(): Plugin {
         changed: (id) => void sources.sync(id).catch(() => {}),
       }, hub)
       sources.attachOutbox(outbox)
+      const outcomes = new OutcomeStore(store)
       // Workflows on linked tasks report their progress back to the tracker through the outbox.
       const { engine, ai } = createWorkflowEngine(server.config.root, store, hub, (_taskId, runs) =>
         reportWorkflowProgress(runs, (input, opts) => outbox.enqueue(input, opts)),
@@ -53,7 +55,7 @@ export function dailyFocusApi(): Plugin {
       })
 
       server.middlewares.use('/api', (req, res) => {
-        handle(store, hub, engine, ai, sources, outbox, req, res).catch((err: unknown) => {
+        handle(store, hub, engine, ai, sources, outbox, outcomes, req, res).catch((err: unknown) => {
           if (res.headersSent) return
           if (err instanceof HttpError || err instanceof WorkflowError || err instanceof SourceError) {
             sendJSON(res, err.status, { error: err.message })
@@ -73,6 +75,7 @@ async function handle(
   ai: AiConfigStore,
   sources: SourceManager,
   outbox: Outbox,
+  outcomes: OutcomeStore,
   req: IncomingMessage,
   res: ServerResponse,
 ) {
@@ -144,6 +147,37 @@ async function handle(
   if (parts[0] === 'sources') {
     return handleSources(sources, outbox, method, parts.slice(1), req, res)
   }
+  // /api/outcomes - how finished tasks turned out, for "How Claude is doing" in History.
+  if (parts[0] === 'outcomes' && parts.length === 1) {
+    if (method === 'GET') return sendJSON(res, 200, { outcomes: outcomes.list() })
+    if (method === 'POST') {
+      const b = (await readBody<Record<string, unknown>>(req)) ?? {}
+      if (!isOutcome(b.outcome)) throw new HttpError(400, 'Unknown outcome')
+      const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : undefined)
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
+      const taskId = str(b.taskId, 100)
+      const doneAt = num(b.doneAt)
+      if (!taskId || doneAt === null) throw new HttpError(400, 'Missing taskId or doneAt')
+      const record = outcomes.record(
+        {
+          taskId,
+          title: str(b.title, 300) ?? '',
+          key: str(b.key, 50),
+          sourceId: str(b.sourceId, 100),
+          projectId: str(b.projectId, 100) ?? null,
+          focusedSeconds: num(b.focusedSeconds) ?? 0,
+          pomodoros: num(b.pomodoros) ?? 0,
+          startedAt: num(b.startedAt),
+          doneAt,
+        },
+        b.outcome,
+        engine.getRuns()[taskId] ?? [],
+        hub.getAgents()[taskId],
+      )
+      return sendJSON(res, 200, record)
+    }
+  }
+
   // /api/outbox - writes to trackers: queue one, approve, retry or discard.
   if (parts[0] === 'outbox') {
     return handleOutbox(sources, outbox, method, parts.slice(1), req, res)

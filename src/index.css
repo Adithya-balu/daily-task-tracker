@@ -16,6 +16,26 @@
  * Utilities compile to var(--color-*) (alpha variants via color-mix), so the
  * remap reaches everything, including tints like bg-white/5.
  */
+/*
+ * Outcome breakdown in History ("How Claude is doing"): the first four categorical slots of the
+ * data-viz reference palette, in fixed order (used as is, after fixes, redone, dropped). Validated
+ * as a set against this app's surfaces: dark #0f172a, light #f8fafc (light-mode aqua and yellow are
+ * under 3:1, so every segment also has a labelled row beside the bar). data-theme is always set to
+ * the resolved theme, so the default here is dark.
+ */
+:root {
+  --outcome-1: #3987e5;
+  --outcome-2: #d95926;
+  --outcome-3: #199e70;
+  --outcome-4: #c98500;
+}
+:root[data-theme="light"] {
+  --outcome-1: #2a78d6;
+  --outcome-2: #eb6834;
+  --outcome-3: #1baf7a;
+  --outcome-4: #eda100;
+}
+
 :root[data-theme="light"] {
   color-scheme: light;
   --timer-track: rgba(15, 23, 42, 0.08);

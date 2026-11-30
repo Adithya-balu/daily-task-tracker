@@ -3,6 +3,10 @@ import { CONFLICT_MESSAGE, useTasks } from './hooks/useTasks'
 import { usePomodoro } from './hooks/usePomodoro'
 import { useAgent } from './hooks/useAgent'
 import { useSources } from './hooks/useSources'
+import { useOutcomes } from './hooks/useOutcomes'
+import { outcomeAction } from './lib/outcomes'
+import { OutcomePrompt } from './components/outcomes/OutcomePrompt'
+import { OutcomeStats } from './components/outcomes/OutcomeStats'
 import { projectFor } from './lib/linkedTasks'
 import type { InboxItem } from './lib/sourceTypes'
 import { sourcesApi } from './lib/sourcesApi'
@@ -58,6 +62,34 @@ export default function App({ initial }: { initial: InitialState }) {
   const titleOf = useCallback((id: string) => tasksRef.current.find((t) => t.id === id)?.title, [])
   const agent = useAgent(initial.agents, initial.workflowRuns ?? {}, store.applyEffect, titleOf)
   const sources = useSources(agent.sourcesRevision)
+  const outcomes = useOutcomes()
+
+  // Finished tasks Claude worked on get asked about; linked tasks done without Claude are recorded
+  // as the by-hand baseline without asking. Nothing happens until the recorded list has loaded.
+  const outcomeTasks = useMemo(() => {
+    const ask: typeof store.tasks = []
+    const auto: typeof store.tasks = []
+    if (!outcomes.records) return { ask, auto }
+    const recorded = new Set(outcomes.records.map((r) => r.taskId))
+    const now = Date.now()
+    for (const t of store.tasks) {
+      const usedClaude = (agent.workflowRuns[t.id]?.length ?? 0) > 0 || (agent.agents[t.id]?.totals.runs ?? 0) > 0
+      const action = outcomeAction(t, { usedClaude, recorded: recorded.has(t.id), now })
+      if (action === 'ask') ask.push(t)
+      else if (action === 'auto') auto.push(t)
+    }
+    return { ask, auto }
+  }, [store.tasks, outcomes.records, agent.workflowRuns, agent.agents])
+
+  const { record: recordOutcome } = outcomes
+  const autoRecorded = useRef(new Set<string>())
+  useEffect(() => {
+    for (const t of outcomeTasks.auto) {
+      if (autoRecorded.current.has(t.id)) continue
+      autoRecorded.current.add(t.id)
+      void recordOutcome(t, 'manual').catch(() => autoRecorded.current.delete(t.id))
+    }
+  }, [outcomeTasks.auto, recordOutcome])
 
   // "Add to Today" from the inbox: the task is created here, then the server records the link so the
   // item leaves the inbox. If that fails the task is removed again, so it can't be added twice.
@@ -411,6 +443,8 @@ export default function App({ initial }: { initial: InitialState }) {
             onOpen={setDetailTaskId}
           />
 
+          <OutcomePrompt tasks={outcomeTasks.ask} onRecord={recordOutcome} onOpen={setDetailTaskId} />
+
           <OutboxStrip events={sources.outbox} sources={sources.sources} onChanged={sources.reload} onOpenTask={setDetailTaskId} />
 
           <AssignedInbox
@@ -489,6 +523,8 @@ export default function App({ initial }: { initial: InitialState }) {
           onOpenTask={setDetailTaskId}
         />
       ) : (
+        <>
+        <OutcomeStats records={outcomes.records} tasks={store.tasks} onRecord={recordOutcome} onOpen={setDetailTaskId} />
         <HistoryPanel
           tasks={store.tasks}
           agents={agent.agents}
@@ -497,6 +533,7 @@ export default function App({ initial }: { initial: InitialState }) {
           onRestore={handleRestore}
           onDelete={handleDelete}
         />
+        </>
       )}
 
       {promptTask && (

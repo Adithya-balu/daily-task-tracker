@@ -294,6 +294,7 @@ export function useTasks(initial: InitialState) {
         const updated: Task = {
           ...dragged,
           status,
+          startedAt: status === 'in_progress' ? (dragged.startedAt ?? Date.now()) : dragged.startedAt,
           // Completing stamps today; restoring / moving active work also lands on today.
           dayKey: today,
           completedAt:
@@ -327,6 +328,7 @@ export function useTasks(initial: InitialState) {
           ? {
               ...t,
               status,
+              startedAt: status === 'in_progress' ? (t.startedAt ?? Date.now()) : t.startedAt,
               dayKey: today,
               completedAt: status === 'done' ? Date.now() : null,
             }

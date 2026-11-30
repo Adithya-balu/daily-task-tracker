@@ -6,8 +6,8 @@ tasks assigned to you and reports progress back. Team Task Tracker (TTT) is the 
 Issues is the reference second source: the interface below was checked against it, so trackers such
 as Jira, Linear or Zoho Sprints should fit without changes to the core.
 
-**Status: phases 1–4 implemented (connect, pull, prompts, write-back) on `feature/task-sources`;
-phase 5 (measuring) proposed.** §14 and §15 list where the build differs from this design. The TTT side of the contract is
+**Status: all five phases implemented on `feature/task-sources` (connect, pull, prompts,
+write-back, measuring).** §14–§16 list where the build differs from this design. The TTT side of the contract is
 `Team-Task-Tracker/docs/integration-api-v1.md`.
 
 Proposed decisions:
@@ -392,3 +392,43 @@ Phases 1 and 2 need TTT API v1 phases 1–3; phase 4 needs TTT API v1 phase 4.
   across restarts, approval, unsupported statuses) and the milestones. A browser run against a
   real TTT covered focus, update, link, complete, a real engine run up to a merge gate, prompt
   comments, and approval.
+
+## 16. As built (phase 5: measuring)
+- **Which tasks are measured:** any finished task Claude worked on (a workflow run, or a manual run
+  from the Claude tab), linked or not, since that's what's being judged. Linked tasks finished
+  without Claude are recorded automatically as `manual`, the by-hand baseline. Personal to-dos
+  without Claude are left out. Only tasks finished in the last 7 days are asked about, so turning
+  this on doesn't flood Today with old work (`outcomeAction`, `src/lib/outcomes.ts`).
+- **The question:** Today shows it in one click: *Used as is / Used after my fixes / Redone by hand /
+  Dropped*, or **Skip**, which records `skipped` and leaves the task out of every figure. It
+  appears for remote completions too (finished in TTT). Answers can be changed later in History.
+- **`data/outcomes.json`** holds one record per task (recording again replaces it), written by
+  `server/outcomes.ts`:
+  - **From the browser:** title, key, project, focused seconds, pomodoros, start, done.
+  - **From the server's own records**, so the page can't supply them: workflow runs, passes, gate
+    rejections, escalations, the latest workflow's name, manual runs, and cost. Cost is workflow
+    stage costs plus the manual-run total; workflow stages don't count toward the manual total, so
+    nothing is counted twice.
+- **Start time:** `Task.startedAt`, new, is stamped the first time a task goes In progress. Older
+  tasks, or tasks never started before done, fall back to Claude's first run. A start after the
+  finish is dropped.
+- **History, "How Claude is doing"** (`src/components/outcomes/OutcomeStats.tsx`):
+  - for 7 days, 30 days or all time, it shows how often Claude's work was used (and as is), the
+    median Claude cost and passes, and the median start-to-done and focused time, each against the
+    by-hand baseline;
+  - a thin segmented bar shows the outcomes, with a labelled row for each, and a "too few to judge"
+    note appears below 10 tasks;
+  - a recorded list lets you change an answer.
+
+  Figures are medians (`summarize`), so one runaway task doesn't skew them. Colours are the first
+  four slots of the data-viz reference palette as CSS tokens (`--outcome-1…4`), validated against
+  this app's dark (`#0f172a`) and light (`#f8fafc`) surfaces. In light mode aqua and yellow are
+  under 3:1, which the labelled rows cover.
+- **Tested:**
+  - unit tests for the decision logic, the figures, the server's Claude figures and the store;
+  - a live API check: a real engine run with a rejected then approved gate, the server-computed
+    figures, the baseline, replacing a record, refused input, and the local guard;
+  - both themes rendered from the real components on a temporary preview page.
+
+  Browser automation (Playwright) couldn't be used this time: Chrome launched with its automation
+  pipe was killed immediately by something on the machine, while Chrome on its own runs fine.

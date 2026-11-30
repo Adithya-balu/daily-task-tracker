@@ -103,6 +103,8 @@ export type Task = {
   /** Total focused seconds accumulated across all pomodoro sessions. */
   focusedSeconds: number
   createdAt: number
+  /** When it first went In progress; measures start-to-done time. Unset on older tasks. */
+  startedAt?: number
   completedAt: number | null
   /** YYYY-MM-DD key of the day the task belongs to (used for daily rollover). */
   dayKey: string

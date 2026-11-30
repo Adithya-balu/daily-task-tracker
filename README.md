@@ -83,6 +83,22 @@ Daily Focus can pull the tasks assigned to you from your team's tracker. Design:
 - The latest comments people left on the card go to Claude with the description when a workflow starts,
   under the same "written by other people" rule.
 
+## How Claude is doing (measuring)
+
+To find out whether Claude's work on real tickets pays off before rolling it out:
+
+- **When you finish a task Claude worked on,** Today asks how it turned out: **Used as is**, **Used after
+  my fixes**, **Redone by hand**, **Dropped**, or **Skip**. It's one click. Linked tasks you finish
+  without Claude are recorded automatically, as the by-hand baseline.
+- **History → How Claude is doing** shows, for the last 7 or 30 days or all time:
+  - how often Claude's work was used;
+  - the median Claude cost and workflow passes per task;
+  - the median start-to-done time and your focused time, each against the by-hand baseline.
+
+  A breakdown bar and a list of recorded tasks (where you can change an answer) sit below. Below
+  10 tasks it says the figures are too few to judge.
+- The cost and pass figures come from Daily Focus's own run records. Data lives in `data/outcomes.json`.
+
 ## Agent workflows
 
 A task can also go through a **workflow**: a sequence of agents (coder, reviewer) and checks, defined in config, with you approving key steps. Agents never call each other. The app starts each stage in a **fresh headless session**, reads the stage's structured verdict, and picks the next stage from the workflow's transitions. Design: [docs/agent-workflow-design.md](docs/agent-workflow-design.md).

@@ -1,7 +1,10 @@
+import type { RemoteSnapshot, TaskLink } from './sourceTypes'
+
 export type Priority = 'high' | 'medium' | 'low'
 export type TaskStatus = 'todo' | 'in_progress' | 'done'
 
-export type SessionLogKind = 'note' | 'claude' | 'terminal'
+/** source: written by Daily Focus about a linked task's tracker (finished there, unassigned…). */
+export type SessionLogKind = 'note' | 'claude' | 'terminal' | 'source'
 
 export type SessionLogEntry = {
   at: number
@@ -66,8 +69,14 @@ export type Project = {
   claude: ClaudeConfig
   /** Test & lint command for workflow `ci` stages ({{project.ciCommand}}). */
   ciCommand?: string
+  /** Projects in connected sources whose tasks belong here (working folder, rules, CI). */
+  bindings?: ProjectBinding[]
+  /** Workflow pre-selected for tasks added from a source; starting it stays your call. */
+  defaultWorkflowId?: string
   createdAt: number
 }
+
+export type ProjectBinding = { sourceId: string; remoteProjectId: string; remoteProjectName: string }
 
 export type Task = {
   id: string
@@ -94,9 +103,15 @@ export type Task = {
   /** Total focused seconds accumulated across all pomodoro sessions. */
   focusedSeconds: number
   createdAt: number
+  /** When it first went In progress; measures start-to-done time. Unset on older tasks. */
+  startedAt?: number
   completedAt: number | null
   /** YYYY-MM-DD key of the day the task belongs to (used for daily rollover). */
   dayKey: string
+  /** Set when the task came from a connected source (Team Task Tracker…). */
+  link?: TaskLink
+  /** The source's fields (title, description, status…), kept up to date while the link is active. */
+  remote?: RemoteSnapshot
 }
 
 /**

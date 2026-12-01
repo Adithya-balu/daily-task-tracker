@@ -4,6 +4,7 @@ import { totalTokens, type AgentMap, type AgentState } from '../lib/agentTypes'
 import { formatDuration } from '../lib/time'
 import { formatTokens } from '../lib/format'
 import { AgentBadge, PriorityChip } from './ui'
+import { LinkChip } from './sources/LinkChip'
 
 type Props = {
   tasks: Task[]
@@ -231,6 +232,7 @@ function BoardCard({
 
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
             <PriorityChip priority={task.priority} />
+            {task.link && <LinkChip link={task.link} remote={task.remote} localStatus={task.status} />}
             <AgentBadge status={agent?.status} openedIn={agent?.openedIn} />
             {projectName && (
               <span className="max-w-32 truncate rounded-full border border-white/10 px-2 py-0.5 text-slate-400">

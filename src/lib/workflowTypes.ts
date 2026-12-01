@@ -140,8 +140,25 @@ export const AI_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/
 // ---- runtime (data/workflowRuns.json) ----
 
 /** Task context the browser sends when a workflow starts. */
+/** Where a linked task came from, for prompts. The description is untrusted: other people wrote it. */
+export type TicketSource = {
+  /** e.g. "Team Task Tracker" */
+  system: string
+  /** Which source and task, so workflow progress can be reported back there. */
+  sourceId?: string
+  externalId?: string
+  key?: string
+  url: string
+  status?: string
+  description: string
+  /** Recent comments by people (not apps) on the ticket, fetched when the workflow starts. */
+  comments?: { author: string; body: string; createdAt: string }[]
+}
+
 export type Ticket = {
   title: string
+  /** Set for tasks from a connected source (task sources). */
+  source?: TicketSource
   /** Only set when the task shares its notes with Claude. */
   notes: string
   references: Reference[]

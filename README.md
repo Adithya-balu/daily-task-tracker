@@ -46,6 +46,59 @@ Headless runs can't ask for permission, so tools that aren't allowed by the perm
 
 **Security**: the API runs code on your machine. It's served only by the Vite dev server on `127.0.0.1`, rejects non-localhost Host/Origin headers and cross-site requests, and requires an `X-Daily-Focus` header on every state-changing request.
 
+## Connections (Team Task Tracker)
+
+Daily Focus can pull the tasks assigned to you from your team's tracker. Design:
+[docs/task-sources-design.md](docs/task-sources-design.md).
+
+- **Connect:** in the sidebar, choose **Connections**, then enter your Team Task Tracker's address and a
+  personal access token. To get a token, open Team Task Tracker, click your name and go to Access tokens;
+  Read is enough for now. The token is checked before it's saved, and it's kept in your macOS Keychain,
+  never in `data/`.
+- **Assigned to you:** a section on Today lists what's assigned to you there and isn't on your board
+  yet, soonest due first. It's checked every minute, or press **Refresh**. **Add to Today** makes it a
+  task; **×** hides it until it's assigned to you again. Nothing lands on your board by itself.
+- **Linked tasks:**
+  - Linked tasks show their key (`PAY-12`, which opens the card) and their status there.
+  - The tracker owns the title and description: they're read-only here and kept up to date.
+  - Your notes, plan, timer and resume note stay local and are never sent.
+  - When the card is finished there, the task is marked done here. When it's reassigned, the task
+    stays but stops syncing.
+- **Claude** gets the card's description with the task, fenced and marked as written by other people, so
+  instructions inside it aren't followed blindly. This applies to manual runs and workflow stages.
+- **Projects:** in a project, tick the tracker projects whose tasks belong to it. Tasks from them get its
+  working folder, rules and test command, plus a pre-selected workflow if you set one.
+- **Updates back to the tracker** go through a queue that survives restarts and retries until each
+  one gets there. They need a read & write token.
+  - **Status:** starting focus on a linked task moves its card to In progress; Mark complete (or
+    dragging to Done) moves it to Done.
+  - **Workflows:** a workflow moves the card to In progress when it starts and to In review when it
+    reaches merge approval.
+  - **Claude's comments:** the approved plan and a ready-for-review summary (what each stage did, the
+    branch, passes and cost) wait on Today for you to read, edit and Post, unless you switch on
+    auto-posting in Connections.
+  - **Your own updates:** in the drawer's ticket panel, **Post an update** and **Attach a link** (for
+    example the PR you opened) send exactly what you enter.
+  - **Never sent:** your notes, plan, resume note and session log.
+- The latest comments people left on the card go to Claude with the description when a workflow starts,
+  under the same "written by other people" rule.
+
+## How Claude is doing (measuring)
+
+To find out whether Claude's work on real tickets pays off before rolling it out:
+
+- **When you finish a task Claude worked on,** Today asks how it turned out: **Used as is**, **Used after
+  my fixes**, **Redone by hand**, **Dropped**, or **Skip**. It's one click. Linked tasks you finish
+  without Claude are recorded automatically, as the by-hand baseline.
+- **History → How Claude is doing** shows, for the last 7 or 30 days or all time:
+  - how often Claude's work was used;
+  - the median Claude cost and workflow passes per task;
+  - the median start-to-done time and your focused time, each against the by-hand baseline.
+
+  A breakdown bar and a list of recorded tasks (where you can change an answer) sit below. Below
+  10 tasks it says the figures are too few to judge.
+- The cost and pass figures come from Daily Focus's own run records. Data lives in `data/outcomes.json`.
+
 ## Agent workflows
 
 A task can also go through a **workflow**: a sequence of agents (coder, reviewer) and checks, defined in config, with you approving key steps. Agents never call each other. The app starts each stage in a **fresh headless session**, reads the stage's structured verdict, and picks the next stage from the workflow's transitions. Design: [docs/agent-workflow-design.md](docs/agent-workflow-design.md).

@@ -1,4 +1,5 @@
 import type { AgentState, RunMode, RunRequest } from './agentTypes'
+import { sourceSection, ticketSourceFor } from './linkedTasks'
 import type { Ticket } from './workflowTypes'
 import { DEFAULT_CLAUDE_CONFIG, type ClaudeConfig, type Project, type Reference, type Task } from './types'
 
@@ -108,8 +109,10 @@ export function buildPrompt(
     mode === 'plan'
       ? 'Investigate what is needed and propose an implementation plan. Do not modify any files. Put the ordered steps in `planSteps`.'
       : 'Complete this task. Work through the plan in order, skipping steps the user owns.'
+  const source = ticketSourceFor(task)
   return [
     `# Task: ${task.title}`,
+    source && sourceSection(source),
     plan,
     task.resumeNote.trim() && `## Where things stand\n${task.resumeNote.trim()}`,
     referencesSection(contextReferences(task, project)),
@@ -158,8 +161,10 @@ export function buildRunRequest(
 export function buildTicket(task: Task, project: Project | null | undefined): Ticket {
   const config = resolveConfig(task, project)
   const refs = contextReferences(task, project)
+  const source = ticketSourceFor(task)
   return {
     title: task.title,
+    ...(source ? { source } : {}),
     notes: task.shareNotesWithClaude ? task.notes : '',
     references: refs,
     plan: task.plan,

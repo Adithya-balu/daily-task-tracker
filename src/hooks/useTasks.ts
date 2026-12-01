@@ -15,6 +15,8 @@ import {
   type TimeBlock,
 } from '../lib/types'
 import type { Effect } from '../lib/agentTypes'
+import { applySourceEffect, isSourceEffect, isTitleLocked, newLinkedTask } from '../lib/linkedTasks'
+import type { InboxItem } from '../lib/sourceTypes'
 import { ApiError, api, type InitialState, type StateKey } from '../lib/api'
 import { uid } from '../lib/storage'
 import { dayKeyOf } from '../lib/time'
@@ -260,6 +262,13 @@ export function useTasks(initial: InitialState) {
     [],
   )
 
+  /** "Add to Today" for a task assigned to you in a connected source. */
+  const addLinkedTask = useCallback((item: InboxItem, project: Project | null): Task => {
+    const task = newLinkedTask(item, { id: uid(), project, now: Date.now(), today: dayKeyOf() })
+    setTasks((prev) => [...prev, task])
+    return task
+  }, [])
+
   const updateTask = useCallback((id: string, patch: Partial<Task>) => {
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)))
   }, [])
@@ -285,6 +294,7 @@ export function useTasks(initial: InitialState) {
         const updated: Task = {
           ...dragged,
           status,
+          startedAt: status === 'in_progress' ? (dragged.startedAt ?? Date.now()) : dragged.startedAt,
           // Completing stamps today; restoring / moving active work also lands on today.
           dayKey: today,
           completedAt:
@@ -318,6 +328,7 @@ export function useTasks(initial: InitialState) {
           ? {
               ...t,
               status,
+              startedAt: status === 'in_progress' ? (t.startedAt ?? Date.now()) : t.startedAt,
               dayKey: today,
               completedAt: status === 'done' ? Date.now() : null,
             }
@@ -343,8 +354,9 @@ export function useTasks(initial: InitialState) {
     })
   }, [])
 
+  /** A linked task's title belongs to its source, so edits to it are ignored while the link is active. */
   const setTitle = useCallback((id: string, title: string) => {
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, title } : t)))
+    setTasks((prev) => prev.map((t) => (t.id === id && !isTitleLocked(t) ? { ...t, title } : t)))
   }, [])
 
   const setResumeNote = useCallback((id: string, resumeNote: string) => {
@@ -474,6 +486,11 @@ export function useTasks(initial: InitialState) {
       return
     }
     taskAcks.current.add(effect.id)
+    if (isSourceEffect(effect)) {
+      const ctx = { now: Date.now(), today: dayKeyOf() }
+      setTasks((prev) => prev.map((t) => (t.id === effect.taskId ? applySourceEffect(t, effect, ctx) : t)))
+      return
+    }
     setTasks((prev) =>
       prev.map((t) => {
         if (t.id !== effect.taskId) return t
@@ -567,6 +584,7 @@ export function useTasks(initial: InitialState) {
     updateProject,
     deleteProject,
     applyEffect,
+    addLinkedTask,
     addBlock,
     updateBlock,
     deleteBlock,

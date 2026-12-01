@@ -4,6 +4,7 @@
  */
 import type { ClaudeConfig, SessionLogEntry } from './types'
 import type { WorkflowRun } from './workflowTypes'
+import type { RemoteSnapshot } from './sourceTypes'
 
 export type AgentStatus =
   | 'idle'
@@ -78,6 +79,12 @@ export type Effect =
   | { id: string; target: 'tasks'; kind: 'log'; taskId: string; entry: SessionLogEntry }
   | { id: string; target: 'tasks'; kind: 'resumeNote'; taskId: string; text: string }
   | { id: string; target: 'tasks'; kind: 'plan'; taskId: string; steps: string[] }
+  /** A linked task's fields changed in its source (task sources). */
+  | { id: string; target: 'tasks'; kind: 'remote'; taskId: string; remote: RemoteSnapshot }
+  /** A linked task was finished in its source. */
+  | { id: string; target: 'tasks'; kind: 'remoteDone'; taskId: string; remote: RemoteSnapshot }
+  /** A linked task is no longer assigned to you (or gone, or its source was removed): stop syncing it. */
+  | { id: string; target: 'tasks'; kind: 'detach'; taskId: string; remote?: RemoteSnapshot }
   | {
       id: string
       target: 'dailyStats'
@@ -113,6 +120,8 @@ export type ServerEvent =
   | { type: 'workflow'; taskId: string; runs: WorkflowRun[] }
   /** Workflows or agents were edited in the AI section. */
   | { type: 'ai' }
+  /** Connected sources or their inbox changed; fetch /api/sources again. */
+  | { type: 'sources' }
 
 /** Simplified run-log line sent on /api/runs/:id/events. */
 export type RunLogLine =

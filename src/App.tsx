@@ -2,6 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CONFLICT_MESSAGE, useTasks } from './hooks/useTasks'
 import { usePomodoro } from './hooks/usePomodoro'
 import { useAgent } from './hooks/useAgent'
+import { useSources } from './hooks/useSources'
+import { useOutcomes } from './hooks/useOutcomes'
+import { outcomeAction } from './lib/outcomes'
+import { OutcomePrompt } from './components/outcomes/OutcomePrompt'
+import { OutcomeStats } from './components/outcomes/OutcomeStats'
+import { projectFor } from './lib/linkedTasks'
+import type { InboxItem } from './lib/sourceTypes'
+import { sourcesApi } from './lib/sourcesApi'
+import { AssignedInbox } from './components/sources/AssignedInbox'
+import { ConnectionsDialog } from './components/sources/ConnectionsDialog'
+import { OutboxStrip } from './components/sources/OutboxStrip'
 import type { TaskStatus } from './lib/types'
 import { AddTaskBar } from './components/AddTaskBar'
 import { Board } from './components/Board'
@@ -33,6 +44,7 @@ export default function App({ initial }: { initial: InitialState }) {
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [projectsOpen, setProjectsOpen] = useState(false)
+  const [connectionsOpen, setConnectionsOpen] = useState(false)
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>('all')
   // Day shown on the planner; defaults to today and can be paged to other days.
   const [planDay, setPlanDay] = useState(store.today)
@@ -49,6 +61,68 @@ export default function App({ initial }: { initial: InitialState }) {
   tasksRef.current = store.tasks
   const titleOf = useCallback((id: string) => tasksRef.current.find((t) => t.id === id)?.title, [])
   const agent = useAgent(initial.agents, initial.workflowRuns ?? {}, store.applyEffect, titleOf)
+  const sources = useSources(agent.sourcesRevision)
+  const outcomes = useOutcomes()
+
+  // Finished tasks Claude worked on get asked about; linked tasks done without Claude are recorded
+  // as the by-hand baseline without asking. Nothing happens until the recorded list has loaded.
+  const outcomeTasks = useMemo(() => {
+    const ask: typeof store.tasks = []
+    const auto: typeof store.tasks = []
+    if (!outcomes.records) return { ask, auto }
+    const recorded = new Set(outcomes.records.map((r) => r.taskId))
+    const now = Date.now()
+    for (const t of store.tasks) {
+      const usedClaude = (agent.workflowRuns[t.id]?.length ?? 0) > 0 || (agent.agents[t.id]?.totals.runs ?? 0) > 0
+      const action = outcomeAction(t, { usedClaude, recorded: recorded.has(t.id), now })
+      if (action === 'ask') ask.push(t)
+      else if (action === 'auto') auto.push(t)
+    }
+    return { ask, auto }
+  }, [store.tasks, outcomes.records, agent.workflowRuns, agent.agents])
+
+  const { record: recordOutcome } = outcomes
+  const autoRecorded = useRef(new Set<string>())
+  useEffect(() => {
+    for (const t of outcomeTasks.auto) {
+      if (autoRecorded.current.has(t.id)) continue
+      autoRecorded.current.add(t.id)
+      void recordOutcome(t, 'manual').catch(() => autoRecorded.current.delete(t.id))
+    }
+  }, [outcomeTasks.auto, recordOutcome])
+
+  // "Add to Today" from the inbox: the task is created here, then the server records the link so the
+  // item leaves the inbox. If that fails the task is removed again, so it can't be added twice.
+  const { addLinkedTask, deleteTask, projects } = store
+  const reloadSources = sources.reload
+  const handleAddFromInbox = useCallback(
+    async (item: InboxItem) => {
+      const task = addLinkedTask(item, projectFor(item, projects))
+      try {
+        await sourcesApi.accept(item.sourceId, item.task.externalId, task.id)
+      } catch (err) {
+        deleteTask(task.id)
+        throw err
+      } finally {
+        reloadSources()
+      }
+    },
+    [addLinkedTask, deleteTask, projects, reloadSources],
+  )
+  const handleDismissFromInbox = useCallback(
+    async (item: InboxItem) => {
+      await sourcesApi.dismiss(item.sourceId, item.task.externalId)
+      reloadSources()
+    },
+    [reloadSources],
+  )
+  const handleSyncSource = useCallback(
+    async (id: string) => {
+      await sourcesApi.sync(id)
+      reloadSources()
+    },
+    [reloadSources],
+  )
 
   const projectNames = useMemo(
     () => Object.fromEntries(store.projects.map((p) => [p.id, p.name])),
@@ -143,15 +217,25 @@ export default function App({ initial }: { initial: InitialState }) {
   // whole `store`/`pomo` objects, which are recreated every render) so their
   // identity stays constant across timer ticks - letting the memoized Board
   // skip re-rendering while a Pomodoro counts down.
+  // Starting or finishing a linked task here moves its card in the tracker too. Reads tasks through
+  // tasksRef so the handlers below keep their identity.
+  const reportStatus = useCallback((id: string, status: TaskStatus) => {
+    const task = tasksRef.current.find((t) => t.id === id)
+    if (!task?.link || task.link.state !== 'active' || task.status === status) return
+    if (status !== 'in_progress' && status !== 'done') return
+    void sourcesApi.send(id, task.link, { kind: 'transition', to: status }).catch(() => {})
+  }, [])
+
   const handleFocus = useCallback(
     (id: string) => {
       ensureNotificationPermission()
+      reportStatus(id, 'in_progress')
       store.setStatus(id, 'in_progress')
       pomo.start(id)
       // The focus panel lives on Today; bring it into view when starting from the planner.
       setView('today')
     },
-    [store.setStatus, pomo.start],
+    [store.setStatus, pomo.start, reportStatus],
   )
 
   const handlePauseRequest = useCallback(() => {
@@ -174,13 +258,14 @@ export default function App({ initial }: { initial: InitialState }) {
   const handleComplete = useCallback(
     (id: string) => {
       if (pomo.activeTaskId === id) pomo.stop()
+      reportStatus(id, 'done')
       // Drop at the top of today's Done column (history stays out of this list).
       const firstDoneToday = store.tasks.find(
         (t) => t.status === 'done' && t.dayKey === store.today && t.id !== id,
       )
       store.reorderTask(id, 'done', firstDoneToday?.id ?? null)
     },
-    [pomo.activeTaskId, pomo.stop, store.tasks, store.today, store.reorderTask],
+    [pomo.activeTaskId, pomo.stop, store.tasks, store.today, store.reorderTask, reportStatus],
   )
 
   const handleRestore = useCallback(
@@ -207,9 +292,10 @@ export default function App({ initial }: { initial: InitialState }) {
     (id: string, status: TaskStatus, beforeId: string | null) => {
       // Leaving the active timer task (to To do or Done) stops the clock.
       if (pomo.activeTaskId === id && status !== 'in_progress') pomo.stop()
+      reportStatus(id, status)
       store.reorderTask(id, status, beforeId)
     },
-    [pomo.activeTaskId, pomo.stop, store.reorderTask],
+    [pomo.activeTaskId, pomo.stop, store.reorderTask, reportStatus],
   )
 
   // Keyboard shortcuts: `n` new task, `space` start/pause active timer.
@@ -222,7 +308,7 @@ export default function App({ initial }: { initial: InitialState }) {
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable)
       if (typing) return
-      if (pausePromptTaskId || settingsOpen || projectsOpen || detailTaskId) return
+      if (pausePromptTaskId || settingsOpen || projectsOpen || connectionsOpen || detailTaskId) return
 
       if (e.key === 'n') {
         e.preventDefault()
@@ -243,7 +329,7 @@ export default function App({ initial }: { initial: InitialState }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [pomo, handlePauseRequest, pausePromptTaskId, settingsOpen, projectsOpen, detailTaskId])
+  }, [pomo, handlePauseRequest, pausePromptTaskId, settingsOpen, projectsOpen, connectionsOpen, detailTaskId])
 
   const promptTask = pausePromptTaskId
     ? store.tasks.find((t) => t.id === pausePromptTaskId)
@@ -258,6 +344,7 @@ export default function App({ initial }: { initial: InitialState }) {
     onThemeChange: setTheme,
     onOpenProjects: () => setProjectsOpen(true),
     onOpenSettings: () => setSettingsOpen(true),
+    onOpenConnections: () => setConnectionsOpen(true),
   }
 
   const detailTask = detailTaskId ? store.tasks.find((t) => t.id === detailTaskId) : null
@@ -356,6 +443,19 @@ export default function App({ initial }: { initial: InitialState }) {
             onOpen={setDetailTaskId}
           />
 
+          <OutcomePrompt tasks={outcomeTasks.ask} onRecord={recordOutcome} onOpen={setDetailTaskId} />
+
+          <OutboxStrip events={sources.outbox} sources={sources.sources} onChanged={sources.reload} onOpenTask={setDetailTaskId} />
+
+          <AssignedInbox
+            inbox={sources.inbox}
+            sources={sources.sources}
+            onAdd={handleAddFromInbox}
+            onDismiss={handleDismissFromInbox}
+            onSync={handleSyncSource}
+            onOpenConnections={() => setConnectionsOpen(true)}
+          />
+
           <div className="mb-4">
             <AddTaskBar ref={addInputRef} projects={store.projects} onAdd={store.addTask} />
           </div>
@@ -423,6 +523,8 @@ export default function App({ initial }: { initial: InitialState }) {
           onOpenTask={setDetailTaskId}
         />
       ) : (
+        <>
+        <OutcomeStats records={outcomes.records} tasks={store.tasks} onRecord={recordOutcome} onOpen={setDetailTaskId} />
         <HistoryPanel
           tasks={store.tasks}
           agents={agent.agents}
@@ -431,6 +533,7 @@ export default function App({ initial }: { initial: InitialState }) {
           onRestore={handleRestore}
           onDelete={handleDelete}
         />
+        </>
       )}
 
       {promptTask && (
@@ -471,11 +574,16 @@ export default function App({ initial }: { initial: InitialState }) {
         <ProjectsDialog
           projects={store.projects}
           taskCounts={projectTaskCounts}
+          sources={sources.sources}
           onAdd={store.addProject}
           onUpdate={store.updateProject}
           onDelete={store.deleteProject}
           onClose={() => setProjectsOpen(false)}
         />
+      )}
+
+      {connectionsOpen && (
+        <ConnectionsDialog sources={sources.sources} onChanged={sources.reload} onClose={() => setConnectionsOpen(false)} />
       )}
 
       {settingsOpen && (

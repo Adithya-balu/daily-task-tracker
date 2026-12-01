@@ -40,6 +40,8 @@ export function useAgent(
   const [connected, setConnected] = useState(true)
   /** Bumped when workflows or agents are edited (here or in another tab). */
   const [aiRevision, setAiRevision] = useState(0)
+  /** Bumped when connected sources or their inbox change. */
+  const [sourcesRevision, setSourcesRevision] = useState(0)
   const onEffectRef = useRef(onEffect)
   onEffectRef.current = onEffect
   const titleOfRef = useRef(titleOf)
@@ -69,6 +71,10 @@ export function useAgent(
       }
       if (event.type === 'ai') {
         setAiRevision((n) => n + 1)
+        return
+      }
+      if (event.type === 'sources') {
+        setSourcesRevision((n) => n + 1)
         return
       }
       if (event.type === 'workflow') {
@@ -156,6 +162,7 @@ export function useAgent(
     workflowRuns,
     connected,
     aiRevision,
+    sourcesRevision,
     run,
     stop,
     acknowledge,

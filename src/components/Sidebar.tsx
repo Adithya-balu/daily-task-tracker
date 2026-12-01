@@ -21,6 +21,7 @@ type Props = {
   onThemeChange: (theme: Theme) => void
   onOpenProjects: () => void
   onOpenSettings: () => void
+  onOpenConnections: () => void
 }
 
 type NavItem = { view: View; label: string; icon: ReactNode; count: number; countLabel?: string }
@@ -57,6 +58,7 @@ export function Sidebar({
   onThemeChange,
   onOpenProjects,
   onOpenSettings,
+  onOpenConnections,
 }: Props) {
   const groups = groupsFor(counts)
   return (
@@ -88,6 +90,10 @@ export function Sidebar({
           <FolderIcon />
           Projects
         </FooterButton>
+        <FooterButton onClick={onOpenConnections} title="Connections: trackers that assign you tasks (Team Task Tracker)">
+          <LinkIcon />
+          Connections
+        </FooterButton>
         <FooterButton onClick={onOpenSettings} title="Timer settings">
           <GearIcon />
           Settings
@@ -111,6 +117,7 @@ export function MobileNav({
   onThemeChange,
   onOpenProjects,
   onOpenSettings,
+  onOpenConnections,
 }: Props) {
   const items = groupsFor(counts).flatMap((g) => g.items)
   return (
@@ -124,6 +131,9 @@ export function MobileNav({
           <ThemeSwitch theme={theme} onChange={onThemeChange} />
           <IconButton onClick={onOpenProjects} title="Projects">
             <FolderIcon />
+          </IconButton>
+          <IconButton onClick={onOpenConnections} title="Connections">
+            <LinkIcon />
           </IconButton>
           <IconButton onClick={onOpenSettings} title="Timer settings">
             <GearIcon />
@@ -308,6 +318,15 @@ function FolderIcon() {
   return (
     <svg {...iconProps}>
       <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
+    </svg>
+  )
+}
+
+function LinkIcon() {
+  return (
+    <svg {...iconProps}>
+      <path d="M10 14a4 4 0 005.66 0l3-3a4 4 0 10-5.66-5.66l-1 1" />
+      <path d="M14 10a4 4 0 00-5.66 0l-3 3a4 4 0 105.66 5.66l1-1" />
     </svg>
   )
 }
